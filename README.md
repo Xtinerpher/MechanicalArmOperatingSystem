@@ -1,0 +1,2 @@
+# MechanicalArmOperatingSystem
+基于计算机视觉的智能机械臂垃圾分拣与管理系统
