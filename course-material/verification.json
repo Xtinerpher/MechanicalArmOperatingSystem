@@ -1,0 +1,25 @@
+{
+  "tasks": 17,
+  "reference_solutions": 10,
+  "html_pages": 0,
+  "markdown_lessons": 17,
+  "images_downloaded": 156,
+  "images_expected": 157,
+  "videos_downloaded": 0,
+  "broken_local_links": [],
+  "total_files_checked": 180,
+  "bytes": 46125141,
+  "source_issues": [
+    {
+      "resource": "image",
+      "status": 403,
+      "details": "See image_manifest.json and 资源清单.md"
+    },
+    {
+      "resource": "RGB灯.mp4 legacy preview",
+      "status": 404,
+      "details": "Legacy preview returns 404; direct embedded RGB video network link retained separately"
+    }
+  ],
+  "video_storage": "network_link_only"
+}
