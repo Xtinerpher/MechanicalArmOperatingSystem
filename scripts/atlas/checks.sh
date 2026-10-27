@@ -12,7 +12,8 @@ esac
 source /opt/ros/humble/setup.bash
 [[ "${ROS_DISTRO:-}" == humble ]] || exit 2
 library="$workspace/src/dofbot_moveit/lib/libdofbot_kinemarics.so"
-export LD_LIBRARY_PATH="$(dirname "$library"):${LD_LIBRARY_PATH:-}"
+LD_LIBRARY_PATH="$(dirname "$library"):${LD_LIBRARY_PATH:-}"
+export LD_LIBRARY_PATH
 mkdir -p "$workspace/evidence"
 cd "$workspace"
 if [[ "$mode" == smoke ]]; then
