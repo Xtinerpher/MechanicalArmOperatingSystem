@@ -34,6 +34,10 @@ SSH 自动部署和 `systemd` 留待人工双版本安装、回滚验收之后�
 镜像 digest 固定基础层，APT/rosdep 仍可能随上游更新，因此保留实际包版本清单，
 本版不宣称依赖能够逐字节重现。
 
+ROS 容器在 `colcon test` 期间使用显式 bridge 网络，因为 `ament_xmllint` 需要取得
+ROS package schema；`ROS_LOCALHOST_ONLY=1` 仍隔离容器内 DDS。后续可把 schema
+缓存到镜像并恢复全程离线运行，作为 CI 加固项。
+
 发布需要通过 CI、Atlas 软件记录、受保护 Environment 审批和人工 Release 复核。
 分支保护只在 `ci-gate` 首次成功后启用；高风险的独立评审和实体验收由团队审核落实。
 初次实施时（2026-10-26）的环境无法连接 GitHub、运行 Docker 或写入根仓库 `.git`。

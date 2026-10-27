@@ -66,6 +66,8 @@ gh workflow run ci.yml --ref chore/4-workflow-activation -f run_ros=true
 检查该 SHA 的 `fast-checks`、`ros-build-test`、`ci-gate` 全部成功及 ROS 日志。
 ROS job 构建/测试 `dofbot_info`，展开 URDF，检查无 GUI launch 发布模型与关节状态；
 不构建旧 ARM64 运动学服务，也不宣称进行物理仿真。
+容器运行阶段使用显式 bridge 网络，让 `ament_xmllint` 获取 ROS schema；
+`ROS_LOCALHOST_ONLY=1` 保持 DDS 只在容器内。后续再将 schema 缓存到镜像以恢复全程离线。
 失败时保留完整构建/运行日志；ROS job 保存测试结果、环境包版本，保留 30 天。
 
 演练通过、PR 审批合并、main 验证后，设置仓库变量并核对后续运行：

@@ -32,6 +32,11 @@ class GateTests(unittest.TestCase):
                         'GITHUB_STEP_SUMMARY': folder + '/summary'})
                     self.assertEqual(result.returncode == 0, passed, result.stderr)
 
+    def test_ros_container_runtime_network_is_explicitly_available_for_ros_schema(self):
+        script = (ROOT / 'scripts/ci/run_ros.sh').read_text()
+        self.assertIn('docker run --rm --network bridge', script)
+        self.assertNotIn('docker run --rm --network none', script)
+
 
 class ChangeSelectionTests(unittest.TestCase):
     def setUp(self):
