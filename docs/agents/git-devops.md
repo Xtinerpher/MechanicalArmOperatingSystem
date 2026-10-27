@@ -3,8 +3,8 @@
 This repository uses a lightweight Feature Branch/GitHub Flow. The course project has one GitHub repository and one physical Atlas environment. The workflow keeps software changes reviewable while keeping real-arm actions under human control.
 
 Implementation and activation steps are in [workflow setup](../workflow-setup.md).
-Files are present locally; GitHub settings, image pinning, CI runs and Atlas acceptance
-must be verified separately. [ADR 0003](../adr/0003-layered-ci-and-manual-delivery.md)
+Bootstrap PR #3 is merged and main fast CI passed; ROS activation, administrator settings
+and Atlas acceptance remain tracked in Issue #4. [ADR 0003](../adr/0003-layered-ci-and-manual-delivery.md)
 records the accepted legacy-library boundary.
 
 ## Git Workflow
@@ -21,6 +21,11 @@ chore/<issue>-<slug>
 ```
 
 Open a PR for every change. Protect `main`, require the `ci-gate` check, prohibit direct and force pushes, and delete merged branches. Use squash merge for a one-ticket change; keep separate commits when each commit is independently useful. Use `type: imperative summary` commit subjects. Complex bodies follow **Problem → Solution → Implications** and record alternatives, trade-offs, and surprising consequences. Tag validated milestones, for example `v0.1.0`; do not add `develop`, `release/*`, or `hotfix/*` branches unless parallel supported versions create a real need. Forking is out of scope for this internal course project; the nested `remote-robotic-arm/dlib` repository keeps its own upstream history.
+
+Ask the user to approve branch creation, commits, pushes and merges with concrete names,
+changes and validation. Merge approval includes automatic deletion of that PR's remote
+branch; local branch deletion requires separate approval. The owner configures repository
+settings and protection; collaborators can create missing labels independently.
 
 ## Risk Gates
 
@@ -63,7 +68,13 @@ Use CALMS as a checklist: shared ownership and review (**Culture**), GitHub Acti
 
 ## Implementation Order
 
-Review policy and implementation separately. Source boundaries, fast CI, optional ROS CI and manual delivery tooling are now prepared locally. Pin the actual image, run CI, enable protection, validate Atlas dependencies and rehearse two versions plus rollback before enabling release. Add protected SSH CD only after a separate review. Local tooling tests do not prove that GitHub or Atlas is configured.
+Review policy and implementation separately. Source boundaries and fast CI are merged.
+Pin the actual image and rehearse ROS checks on GitHub before enabling `ROS_CI_ENABLED`;
+configure local Docker after the hosted workflow succeeds. The owner applies protection
+and automatic remote branch deletion. Validate Atlas dependencies and rehearse two versions
+plus rollback before enabling release. Course development can use its existing symlink
+workspace; formal demonstrations, F1–F4 acceptance and releases use the validated version.
+Add protected SSH CD only after a separate review.
 
 ## Sources
 

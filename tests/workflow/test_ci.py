@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 import yaml
 
@@ -31,6 +32,11 @@ class GateTests(unittest.TestCase):
                         **os.environ, 'FAST': fast, 'ROS': ros, 'SELECTED': selected,
                         'GITHUB_STEP_SUMMARY': folder + '/summary'})
                     self.assertEqual(result.returncode == 0, passed, result.stderr)
+
+    def test_ros_container_runtime_network_is_explicitly_available_for_ros_schema(self):
+        script = (ROOT / 'scripts/ci/run_ros.sh').read_text()
+        self.assertIn('docker run --rm --network bridge', script)
+        self.assertNotIn('docker run --rm --network none', script)
 
 
 class ChangeSelectionTests(unittest.TestCase):
@@ -96,6 +102,11 @@ class ChangeSelectionTests(unittest.TestCase):
 
 
 class SourceBoundaryTests(unittest.TestCase):
+    def test_ros_package_manifest_places_test_dependencies_before_group_membership(self):
+        package = ET.parse(ROOT / 'remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_info/package.xml')
+        tags = [element.tag for element in package.getroot()]
+        self.assertLess(tags.index('test_depend'), tags.index('member_of_group'))
+
     def test_machine_state_is_ignored_but_ros_sources_remain_visible(self):
         for name in ['remote-robotic-arm/.ssh/id_rsa', 'remote-robotic-arm/.bash_history',
                      'remote-robotic-arm/dlib/CMakeLists.txt',

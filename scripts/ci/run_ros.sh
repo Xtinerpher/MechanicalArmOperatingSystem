@@ -8,5 +8,7 @@ if [[ ! "$image" =~ ^ros:humble-ros-base-jammy@sha256:[0-9a-f]{64}$ ]]; then
 fi
 mkdir -p artifacts/ros
 docker build --build-arg "ROS_BASE_IMAGE=$image" -f Dockerfile.ci -t arm-ros-ci . 2>&1 | tee artifacts/ros/container-build.log
-docker run --rm --network none -e ROS_DOMAIN_ID=83 -e ROS_LOCALHOST_ONLY=1 \
+# ament_xmllint retrieves the ROS package schema during colcon test.
+# ROS_LOCALHOST_ONLY still keeps DDS traffic inside this container.
+docker run --rm --network bridge -e ROS_DOMAIN_ID=83 -e ROS_LOCALHOST_ONLY=1 \
   -v "$PWD/artifacts/ros:/artifacts" arm-ros-ci
