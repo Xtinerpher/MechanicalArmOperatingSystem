@@ -7,7 +7,7 @@
 Use `grill-with-docs` for unclear scope, `implement` for one-session changes, and `to-spec` then `to-tickets` for multi-session work. `wayfinder` resolves decisions. `implement` includes TDD/review; confirm the branch. Keep hardware tickets sequential; use `implement-spec` only for independent worktree-ready tickets. Use `triage` for issues, `diagnosing-bugs` for hard failures, and `prototype` for design questions. See `docs/agents/workflow.md`.
 
 ## Build, Test, and Run
-Run ROS 2 Humble and `colcon` on Atlas, not local. First build:
+For Atlas course experiments with ROS 2 Humble:
 
 ```bash
 cd /home/HwHiAiUser/RobotArm/ros2_dofbot_ws
@@ -20,7 +20,7 @@ colcon test-result --verbose
 ros2 launch dofbot_moveit dofbot_moveit.launch.py
 ```
 
-`setenv.sh` activates Conda and sources ROS plus the built workspace. Launch displays the model in RViz; it does not move the arm. Add behavior tests with `ament_lint_auto`. Separate simulation and Atlas evidence against F1-F4; a completed sequence does not prove placement.
+For formal demos, F1-F4 and releases, use clean candidates with `scripts/atlas/checks.sh`; see `docs/workflow-setup.md`. Course `setenv.sh` loads the old workspace. Record physical placement separately.
 
 ## Style and Testing
 Use four spaces and `snake_case` in Python; use `PascalCase` types and `snake_case` functions in C++. Test interfaces, state transitions, and coordinate conversions; name the device setup in hardware reports.
@@ -36,6 +36,7 @@ Stage task-specific paths; the remote tree may contain machine state and generat
 
 ## Git and DevOps
 Use Feature Branch/GitHub Flow with protected `main`. See `docs/agents/git-devops.md` for CI, CD, risk gates, Atlas evidence, release, and rollback rules.
+Obtain approval for branches, commits, pushes and merges. Merge approval includes automatic deletion of the PR's remote branch; local deletion needs separate approval.
 
 ## Agent skills
 

@@ -1,143 +1,161 @@
 # 工作流搭建与使用
 
-本指南连接 Issue、功能分支、PR、CI、Atlas 验证和人工软件交付。
-决策与风险规则见 [Git 与 DevOps](agents/git-devops.md)，
-分层验证的原因见 [ADR 0003](adr/0003-layered-ci-and-manual-delivery.md)。
+本指南连接 Issue、功能分支、PR、CI、Atlas 验证和人工交付。
+决策见 [Git 与 DevOps](agents/git-devops.md)；旧原生库的边界见
+[ADR 0003](adr/0003-layered-ci-and-manual-delivery.md)。
 
-## 当前状态与边界
+## 当前状态（2026-10-27）
 
-本次新增 CI、草稿发布工作流、模板、检查和安装/回滚脚本，并完成本地工具测试。
-**尚未运行 GitHub Actions、固定真实镜像 digest、应用远端设置或完成 Atlas 验收。**
-当前沙箱无法连接 GitHub 代理，Docker 未接入 WSL，根仓库 `.git` 不可写；
-因此没有创建分支、暂存、提交或推送。请在有相应权限的终端完成下面的启用步骤。
+[PR #3](https://github.com/Xtinerpher/MechanicalArmOperatingSystem/pull/3) 已合并，
+[main CI](https://github.com/Xtinerpher/MechanicalArmOperatingSystem/actions/runs/40461209155)
+的快速检查和 `ci-gate` 成功，ROS job 按设计跳过。源码白名单和人工交付工具已入库。
+后续工作统一跟踪在 [Issue #4](https://github.com/Xtinerpher/MechanicalArmOperatingSystem/issues/4)。
 
-本地不需要安装 ROS。快速检查使用 Python 3.10+、PyYAML、Bash，CI 还运行 ShellCheck。
-Docker 只用于 ROS 容器演练；Atlas 的真实环境继续使用 ROS Humble 和 `ros-arm-env`。
+本轮已核验真实 Humble 镜像 digest。ROS Actions 演练、管理员门禁设置、本机 Docker、
+Atlas 完整构建和双版本交付/回滚仍需实际结果；文件存在不表示这些步骤通过。
+当前协作者账号只有写权限，管理员设置由仓库所有者执行。
 
-## 1. 审查并提交源码边界
+## 1. 日常 Git 与源码边界
 
-`.gitignore` 对设备 home 采用白名单：只开放 ROS 工作区的 `src/`。
-`.ssh`、历史记录、设备配置、生成输出、校准数据、实验 notebook 和嵌套 `dlib`
-保留在本地；后续迁移实验代码时逐项审查，不扩大为整个远程目录。
-ROS 源码包含六个课程 STL（合计约 63 MB）和 ARM64 原生库；发布前确认课程资产的使用范围。
+新任务从最新 `main` 创建 `feat/<issue>-<slug>`、`fix/<issue>-<slug>`、
+`docs/<issue>-<slug>` 或 `chore/<issue>-<slug>`；提交采用 `type: imperative summary`，
+正文记录原因、方案和影响。Issue #4 的分支为 `chore/4-workflow-activation`。
 
-```bash
-git status --short --branch
-git branch --list master main
-# 如果只有 master：保留原提交，仅调整本地分支名称。
-git branch -m master main
-# 替换示例编号为对应 GitHub Issue；从当前文档基线分出工作流分支。
-workflow_issue=123
-git switch -c "chore/${workflow_issue}-workflow-bootstrap"
-git add .gitignore .dockerignore .github Dockerfile.ci ci scripts tests \
-  remote-robotic-arm/RobotArm/ros2_dofbot_ws/src \
-  docs/agents/git-devops.md docs/agents/workflow.md docs/workflow-setup.md \
-  docs/adr/0003-layered-ci-and-manual-delivery.md docs/test-records/TEMPLATE.md README.md
-git diff --cached --stat
-git diff --cached --check -- . ':!remote-robotic-arm/RobotArm/ros2_dofbot_ws/src'
-```
+Agent 创建分支、提交、推送和合并前，向用户说明名称、内容和验证结果并取得审批。
+合并审批同时授权 GitHub 自动删除该 PR 的远程分支；本地分支删除另行审批。
+不重写已合并历史。仅暂存任务相关路径，审查 `git diff --cached` 后提交。
 
-审查后按贡献规范提交并推送该功能分支，创建到 `main` 的 PR。
-不要用 `git add .`；现有未跟踪文档可能属于其他工作。
-首次导入课程源码有既存行尾空格，上面的空白检查仅排除该基线；后续源码变更恢复完整 diff 检查，勿顺带重排课程代码。
-首次纳管会把课程源文件完整加入 Git；本次对它们的修改仅涉及构建依赖、
-动态库安装和安装目录中的 URDF 查找，不改变运动学公式。
+`.gitignore` 只开放远程 home 中 ROS 工作区的 `src/`；设备凭据、历史记录、生成输出、
+实验 notebook、校准数据及嵌套 `dlib` 留在本地。迁移新代码时逐项审查白名单。
+课程源码原有格式保持基线，避免顺带重排。
 
-## 2. 运行并启用快速 CI
+## 2. 本地快速检查与协作者设置
+
+本地无需 ROS；需要 Python 3.10+、PyYAML 和 Bash。CI 另运行 ShellCheck。
 
 ```bash
 python3 scripts/ci/fast_checks.py
 python3 -m unittest discover -s tests -v
-# 默认仅显示计划；--apply 才写入 GitHub。
-python3 scripts/github_setup.py
-python3 scripts/github_setup.py --apply
+python3 scripts/github_setup.py --labels
+python3 scripts/github_setup.py --labels --apply
 ```
 
-若本地缺少 PyYAML/ShellCheck，使用操作系统包管理器安装 `python3-yaml shellcheck`。
-`fast-checks` 检查 Python 语法、XML/URDF、JSON/YAML、Markdown 围栏、Shell 语法和工具测试；
-不执行实验脚本、不导入驱动。动作引用固定到 commit。后续应用行为测试放在 `tests/` 下可发现的测试包中。
+无 `--apply` 时只展示计划，不联网写入。标签步骤只创建缺失标签，保留已有描述/颜色。
+`--settings`、`--require-ci`、`--release-reviewer` 都需要管理员权限；混合请求会先检查
+全部权限，避免标签写到一半才发现管理员步骤无法执行。
 
-PR、合并到 `main` 和手动运行都会触发 CI。只有 `ci-gate` 需要设为必需检查；
-它要求快速检查成功，选中的 ROS 检查也必须成功，取消、失败或意外跳过都会阻断。
-首次合并及 `main` CI 成功后再运行：
+`fast-checks` 检查语法、结构和工作流工具测试，不执行设备实验代码。
+它不提供 ROS、Atlas 或物理验收证据。PR、main push 和手动运行都触发 CI。
+
+## 3. 先在 GitHub 演练 ROS CI
+
+无需本机 Docker，直接向官方镜像注册表核验 digest 和 Linux amd64/arm64 清单：
 
 ```bash
-python3 scripts/github_setup.py --apply --require-ci
+python3 scripts/ci/pin_ros_image.py --check
+# 需要更新锁定文件时去掉 --check，再通过 PR 审查该变化。
 ```
 
-脚本配置 `main`、合并后删分支、八个标签及分支保护。低风险保留自审；
-高风险另一个成员评审及 Atlas 记录由团队检查，模板勾选本身不能强制执行这些要求。
-GitHub 套餐/仓库可见性可能限制保护功能；API 拒绝时保留错误并解决权限，不绕过门禁。
-
-## 3. 演练并启用分层 ROS CI
-
-在 Docker 可用且能访问镜像仓库的终端：
+`ci/ros-base-image.txt` 固定基础镜像，APT/rosdep 包仍可能更新；保存实际包版本清单。
+在审批并推送固定 digest 的分支后，演练该分支的 CI：
 
 ```bash
-python3 scripts/ci/pin_ros_image.py
-bash scripts/ci/run_ros.sh
+gh workflow run ci.yml --ref chore/4-workflow-activation -f run_ros=true
 ```
 
-将真实 digest 的变化通过 PR 提交；从 Actions 手动运行 CI 并勾选 `run_ros`。
-演练成功后启用持续检查：
+检查该 SHA 的 `fast-checks`、`ros-build-test`、`ci-gate` 全部成功及 ROS 日志。
+ROS job 构建/测试 `dofbot_info`，展开 URDF，检查无 GUI launch 发布模型与关节状态；
+不构建旧 ARM64 运动学服务，也不宣称进行物理仿真。
+失败时保留完整构建/运行日志；ROS job 保存测试结果、环境包版本，保留 30 天。
+
+演练通过、PR 审批合并、main 验证后，设置仓库变量并核对后续运行：
 
 ```bash
 gh variable set ROS_CI_ENABLED --body true
 ```
 
-`ros-build-test` 使用固定基础镜像，构建/测试 `dofbot_info`，展开 URDF 并确认
-无 GUI launch 发布模型与关节状态。ROS 输入、Dockerfile 和检查脚本的变化触发它，
-纯文档变化跳过。尚未启用时摘要明确仅提供快速检查证据，不宣称 ROS 通过。
-失败保留完整构建和运行日志；所有 ROS 运行保存测试结果及包版本，保留 30 天。
+若当前协作者不能设置变量，由所有者执行。随后验证 ROS 输入变更会选中该 job，
+纯文档变化跳过；失败、取消或意外跳过选中检查均应令 `ci-gate` 失败。
+只有 `ci-gate` 作为必需检查，避免文档 PR 因 ROS 跳过而卡住。
 
-本阶段不构建 ARM64 的 `dofbot_server`。旧库 ABI 是独立阻塞项；
-Humble 容器成功不代表 Atlas 链接成功、运动学正确或物理投放成功。
+## 4. 所有者配置仓库门禁
 
-## 4. Atlas 软件验证与人工验收
+所有者在审查过的代码版本运行；先核验当前 main 的 CI 成功。
+本项目期望受保护 `main`、零强制批准人数、必需 `ci-gate`，禁止强推和删除 main，
+合并后自动删除功能分支。低风险可自审；高风险仍由另一成员评审并提交 Atlas 证据。
 
-先提交源码并在 Atlas 准备独立的干净候选工作区，不覆盖课程工作区。
-在已经配置旧版原生依赖的终端运行：
+```bash
+python3 scripts/github_setup.py --settings --require-ci
+python3 scripts/github_setup.py --settings --require-ci --apply
+gh api repos/Xtinerpher/MechanicalArmOperatingSystem --jq '{default_branch,delete_branch_on_merge}'
+gh api repos/Xtinerpher/MechanicalArmOperatingSystem/branches/main/protection
+```
+
+脚本提交的是本项目约定的保护策略；已有更严格规则时先比较，避免覆盖。
+私有仓库的保护及发布审批功能取决于 GitHub 套餐；所有者应核实功能可用性。
+API 拒绝时记录错误并讨论替代方案，不自动公开仓库或把人工约定称为已强制执行。
+不同 API 写入不是事务；中途失败后核对已经成功的步骤，再重试未完成项。
+
+## 5. ROS 工作流跑通后配置本机 Docker
+
+在 Docker Desktop 为当前 WSL 发行版启用集成，回到该终端确认：
+
+```bash
+docker version
+docker buildx version
+bash scripts/ci/run_ros.sh
+```
+
+这让以后 ROS 修改可在推送前本地演练。固定基础镜像与 GitHub 相同；
+容器成功仍不能替代 Atlas 的 ARM64、旧原生依赖和设备验收。
+
+## 6. Atlas 的开发与正式验证两条路径
+
+| 场景 | 工作区与命令 | 结果用途 |
+| --- | --- | --- |
+| 课程练习、快速调试 | 原课程目录，`setenv.sh` 与 `--symlink-install` | 开发证据 |
+| PR 候选、正式演示、F1–F4 验收 | 干净候选或版本目录，`scripts/atlas/checks.sh` | 指定提交的软件证据 |
+| 发布/回滚 | 版本目录，`scripts/deploy.sh` | 安装与恢复证据 |
+| 真实抓放、停止、故障处理 | 从指定版本启动，现场人工监督 | 单独的物理验收证据 |
+
+两条路径共享 Humble、依赖和接口，不要求相同目录或构建方式。
+正式运行也从验收过的版本目录启动，不能验证新候选后又运行旧课程 overlay。
+候选验证在新的 Conda 终端执行，不 source 旧 `setenv.sh`：
 
 ```bash
 conda activate ros-arm-env
 bash scripts/atlas/checks.sh /absolute/candidate/ros2_dofbot_ws
 ```
 
-该脚本检查 ARM64、Humble、动态库依赖，执行完整 `colcon` 构建/测试及无运动模型检查。
-缺少 `liborocos-kdl.so.1.4` 时会失败；获取兼容构建，不创建跨 ABI 的软链接。
-它不启动运动学服务或舵机节点。旧代码已有 lint 问题时按实际失败记录，不伪造全通过。
-模型检查使用仅本机可见的 ROS domain 83；为此项目的验证保留该 domain，避免已有运行节点污染证据。
+脚本检查 ARM64、原生依赖、完整构建/测试和无运动模型显示。
+旧库需要 `liborocos-kdl.so.1.4`；缺失时获取兼容构建，不用跨 ABI 软链接绕过。
+为本机模型检查保留 ROS domain 83，避免已有运行节点污染结果。
+复制 [Atlas 记录模板](test-records/TEMPLATE.md)，记录完整 SHA、环境与日志；
+实物放置独立于 `MotionStatus=completed`，未测项目标记原因。
 
-复制 [记录模板](test-records/TEMPLATE.md)，记录完整测试 SHA、环境、结果和日志。
-软件结果与 F1–F4、模拟、实物放置、停止/故障处理分开记录。
-需要运动时由人确认设备状态并现场监督，高风险合并前取得独立评审与实体验收证据。
+## 7. 人工源码交付与回滚
 
-## 5. 人工源码交付与回滚
-
-Atlas 软件检查通过后提交记录，记录以 `Commit: <完整测试SHA>` 和
-`Software result: passed` 标识；记录提交可以晚于测试，但源码及工具必须保持一致。
-完成该提交的 `main` CI，再创建并推送里程碑标签，例如 `v0.1.0`。
-
-准备一个有权限的发布审批人：
-
-```bash
-python3 scripts/github_setup.py --apply --require-ci --release-reviewer YOUR_GITHUB_LOGIN
-```
-
-在 GitHub 验证 `software-release` 的审批与受保护分支限制已生效。
-在 Atlas 先用本地生成的两个不同版本源码包，人工执行安装与回滚演练；包生成命令：
+软件验证后提交包含 `Commit: <完整测试SHA>`、`Software result: passed` 的记录。
+记录提交可晚于测试提交，但源码及工具必须一致。main CI 成功后，经审批创建并推送
+里程碑标签，如 `v0.1.0`。先在 Atlas 演练两个版本和回滚，保持发布变量关闭。
 
 ```bash
 python3 scripts/delivery.py package --ref v0.1.0 \
   --evidence docs/test-records/YYYY-MM-DD-issue-commit.md
 ```
 
-成功演练后才执行 `gh variable set RELEASE_ENABLED --body true`。
-从 `main` 手动触发 **Source delivery**，选择标签与记录；审批后生成草稿 Release。
-检查 manifest、校验和、记录和内容后由人发布。当前没有 SSH 密钥或自动部署到 Atlas。
+由所有者配置受支持的 `software-release` 审批环境与受保护分支限制：
 
-从可信 Release 下载源码包和 `.sha256`，在 Atlas 保留受信任的本仓库部署工具。
-先停止相关任务与服务，再执行（示例部署根目录请按机器实际路径调整）：
+```bash
+python3 scripts/github_setup.py --release-reviewer YOUR_GITHUB_LOGIN --apply
+```
+
+核实审批规则生效且双版本演练成功后，才设置 `RELEASE_ENABLED=true`。
+从 main 手动运行 Source delivery，选择标签与记录；审批后生成草稿 Release。
+人工复核 manifest、校验和及证据再发布。SSH 自动部署仍留待后续设计。
+
+从可信 Release 下载源码包和 `.sha256`，在 Atlas 使用受信任的部署工具。
+先停止相关任务/服务，运行：
 
 ```bash
 bash scripts/deploy.sh install --root /home/HwHiAiUser/arm-releases \
@@ -148,22 +166,10 @@ bash scripts/deploy.sh rollback --root /home/HwHiAiUser/arm-releases \
   --to v0.1.0 --confirm-idle
 ```
 
-`--dry-run` 只验证包，不创建部署目录；SHA-256 检测损坏，可信下载来源保证身份。
-新版本在最终 `releases/<version>/` 中构建，避免移动 ROS overlay 和 symlink-install。
-`current`/`previous` 仅切换软件选择，**不会切换已运行进程**。
-切换后检查失败会恢复指针；失败候选及 `logs/` 保留以便调查，重复版本不会覆盖。
-回滚只接受验证成功的旧版本；两版成功安装后才能实际演练回滚。
+包校验成功不代表来源可信，应从预期 Release 下载。候选在最终版本目录构建；
+失败保留原指针及日志，切换后验证失败恢复原指针，重复版本不会覆盖。
+`current`/`previous` 仅切换软件选择，不改变运行中的进程，不启动真实动作。
+新终端中依次激活 Conda、source Humble、source 当前版本的
+`workspace/install/setup.bash`，再人工启动所需软件。
 
-人工重启软件时，在新终端先激活 Conda、source Humble，再 source
-`<root>/current/workspace/install/setup.bash`；不要 source 旧的绝对路径 `setenv.sh`。
-部署成功后仍需独立人工验收，脚本不启动真实动作。
-
-## 6. 日常闭环与后续升级
-
-Issue 明确预期与验收 → 短期功能分支 → 小而连贯的提交 → PR 风险与证据 →
-CI → 对应 Atlas/人工门禁 → 合并 → 需要时交付 → 观察问题并回填 Issue。
-用 Issue/PR/测试记录观察交付时间、CI 通过率、失败与恢复、分拣结果和安全停止。
-部署前不虚构部署频率，不额外搭建仪表盘。
-
-SSH CD、`atlas-software` 审批、进程切换和 `systemd` 是下一阶段的单独设计与审查项。
-在网络、ABI 和人工交付演练稳定前，保持手动交付路径。
+Issue/PR/日志用于观察交付时间、失败恢复、F1–F4 和安全停止；数据充分后再考虑仪表盘。
