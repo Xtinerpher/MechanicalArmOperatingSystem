@@ -1,0 +1,12 @@
+**
+!Dockerfile.ci
+!ci/
+!ci/**
+!scripts/
+!scripts/ci/
+!scripts/ci/**
+!remote-robotic-arm/
+!remote-robotic-arm/RobotArm/
+!remote-robotic-arm/RobotArm/ros2_dofbot_ws/
+!remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/
+!remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/**

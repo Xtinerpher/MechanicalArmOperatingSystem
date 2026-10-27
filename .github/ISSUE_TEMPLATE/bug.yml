@@ -1,0 +1,30 @@
+name: Bug report
+description: Reproducible software or Atlas failure
+labels: [needs-triage]
+body:
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS/architecture, commit, ROS/Conda versions, relevant device/configuration; omit credentials.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps and minimal example
+      description: Include commands and logs. Stop motion if device state is uncertain.
+    validations:
+      required: true
+  - type: textarea
+    id: investigation
+    attributes:
+      label: Existing issues checked and fixes attempted
+    validations:
+      required: true

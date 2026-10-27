@@ -1,0 +1,82 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_ros:
+        description: Rehearse ROS checks before enabling ROS_CI_ENABLED
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  fast-checks:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    outputs:
+      ros: ${{ steps.changes.outputs.ros }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select checks
+        id: changes
+        env:
+          ROS_CI_ENABLED: ${{ vars.ROS_CI_ENABLED }}
+          RUN_ROS: ${{ inputs.run_ros }}
+        run: python3 scripts/ci/control.py changes
+      - name: Validate source and workflow files
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-yaml shellcheck
+          /usr/bin/python3 scripts/ci/fast_checks.py
+          /usr/bin/python3 -m unittest discover -s tests -v
+      - name: Explain evidence
+        if: always()
+        run: echo 'Fast checks validate workflow tooling. ROS, Atlas and physical acceptance are separate evidence.' >> "$GITHUB_STEP_SUMMARY"
+  ros-build-test:
+    needs: fast-checks
+    if: needs.fast-checks.outputs.ros == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build interface and check model display
+        run: bash scripts/ci/run_ros.sh
+      - name: Save ROS evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ros-evidence-${{ github.run_id }}
+          path: artifacts/ros/
+          retention-days: 30
+          if-no-files-found: error
+  ci-gate:
+    name: ci-gate
+    if: always()
+    needs: [fast-checks, ros-build-test]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      # Keep aggregation inline: a failed checkout must not hide failed prerequisites.
+      - name: Require every selected check
+        env:
+          FAST: ${{ needs.fast-checks.result }}
+          ROS: ${{ needs.ros-build-test.result }}
+          SELECTED: ${{ needs.fast-checks.outputs.ros }}
+        run: |
+          test "$FAST" = success
+          case "$SELECTED" in
+            true) test "$ROS" = success ;;
+            false) test "$ROS" = skipped ;;
+            *) exit 1 ;;
+          esac
+          echo "Fast: $FAST; ROS: $ROS. Atlas and physical acceptance remain manual." >> "$GITHUB_STEP_SUMMARY"
