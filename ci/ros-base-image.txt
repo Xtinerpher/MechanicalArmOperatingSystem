@@ -1,0 +1,2 @@
+# Resolve with: python3 scripts/ci/pin_ros_image.py
+# No digest is invented here: ROS CI stays disabled until this file is pinned.

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -eo pipefail
+# ROS setup scripts may reference unset variables, so nounset is deliberately off.
+source /opt/ros/humble/setup.bash
+mkdir -p /artifacts
+cp /ros-packages.txt /artifacts/
+cd /ws
+finish() {
+  code=$?
+  trap - EXIT
+  colcon test-result --verbose > /artifacts/test-result.log 2>&1 || code=1
+  cp -r log /artifacts/colcon-log 2>/dev/null || true
+  exit "$code"
+}
+trap finish EXIT
+colcon build --packages-select dofbot_info --event-handlers console_direct+ 2>&1 | tee /artifacts/build.log
+source install/setup.bash
+colcon test --packages-select dofbot_info --event-handlers console_direct+ 2>&1 | tee /artifacts/test.log
+# Register only the model resources, not the legacy native-library executable.
+mkdir -p /model/share/ament_index/resource_index/packages
+touch /model/share/ament_index/resource_index/packages/dofbot_moveit
+mkdir -p /model/share/dofbot_moveit
+cp -r /model/dofbot_moveit/{launch,urdf,meshes,rviz} /model/share/dofbot_moveit/
+export AMENT_PREFIX_PATH="/model:$AMENT_PREFIX_PATH"
+python3 /project/scripts/ci/model_smoke.py 2>&1 | tee /artifacts/model-smoke.log

@@ -2,9 +2,14 @@
 
 This repository uses a lightweight Feature Branch/GitHub Flow. The course project has one GitHub repository and one physical Atlas environment. The workflow keeps software changes reviewable while keeping real-arm actions under human control.
 
+Implementation and activation steps are in [workflow setup](../workflow-setup.md).
+Files are present locally; GitHub settings, image pinning, CI runs and Atlas acceptance
+must be verified separately. [ADR 0003](../adr/0003-layered-ci-and-manual-delivery.md)
+records the accepted legacy-library boundary.
+
 ## Git Workflow
 
-`main` is the canonical, releasable branch. The remote already has `origin/main`; the local checkout currently uses `master` at the same initial commit. Rename the local branch and configure GitHub's default branch before the first formal feature. Do not mix that repository administration with an unrelated code change.
+`main` is the canonical, releasable branch. Verify local and remote branch state during setup; the working checkout may be a documentation or feature branch. Rename the legacy local `master` when present and configure GitHub's default branch separately from unrelated code changes. Enable the required check only after its first successful run.
 
 Create one short-lived branch per GitHub Issue:
 
@@ -32,8 +37,8 @@ Use `risk:low`, `risk:medium`, or `risk:high` with the PR template. Keep `ready-
 CI runs in `.github/workflows/ci.yml` with three jobs: `fast-checks`, `ros-build-test`, and `ci-gate`. Only `ci-gate` is a required branch check. The workflow detects changed paths so a documentation PR can report the ROS job as not applicable without leaving a required check pending. Pull requests run CI, pushes to `main` recheck the merged result, and `workflow_dispatch` supports a manual run.
 
 1. **Fast checks:** Run on every PR in a GitHub-hosted runner. Check Markdown, shell syntax, and real pure-logic tests. Keep this job short and deterministic.
-2. **ROS package checks:** Run when `remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/**` or its environment files change. A fixed ROS 2 Humble CI container installs dependencies from `package.xml`/`rosdep`, then runs `colcon build`, `colcon test`, `colcon test-result`, lint, and headless launch checks.
-3. **Atlas software validation:** Run manually on the Atlas host with `setenv.sh`. Confirm ARM64, Conda, ROS, native libraries, and logs. A self-hosted Atlas Runner is not part of the current plan.
+2. **ROS interface/model checks:** Enable `ROS_CI_ENABLED` after a digest-pinned Humble container passes rehearsal. Changes to the workspace or CI inputs select this job. It installs interface dependencies via `package.xml`/`rosdep`, builds/tests `dofbot_info`, saves `colcon test-result`, and checks headless model publications. It registers model resources without building the legacy ARM64 executable. This is model display, not physics simulation or full-workspace verification.
+3. **Atlas software validation:** In a fresh Conda shell, run `scripts/atlas/checks.sh` against a clean candidate workspace. The legacy `setenv.sh` sources the course overlay and is for course experiments, not versioned validation. Confirm ARM64, Humble, native libraries, and logs. A self-hosted Atlas Runner is not part of the current plan.
 4. **Physical acceptance:** A person supervises motion, safety, F1–F4 tests, and actual placement. This is an acceptance gate, not an unattended CI job.
 
 The CI container and Atlas must share the ROS distribution, dependency manifest, commands, and test meanings. They cannot be identical: GitHub is normally x86, while Atlas is ARM64 and owns the camera, servo, USB, and `Arm_Lib` boundary. CI results, Atlas results, and physical results stay separate.
@@ -42,11 +47,11 @@ Save complete build, test, lint, and simulation logs for failed jobs; save `colc
 
 ## Future Software CD
 
-The current delivery path is manual: download a GitHub Release Asset on Atlas and run `deploy.sh`. The future path is a GitHub-hosted Runner calling that script over SSH after approval in the protected `atlas-software` Environment. If network access is unavailable, retain the manual path. Do not use an Atlas pull agent or an unattended hardware Runner.
+The first delivery path, once rehearsed and enabled, is manual: approve a source release, publish its reviewed draft, download its assets on Atlas and run `scripts/deploy.sh`. The future path is a GitHub-hosted Runner calling that script over SSH after approval in the protected `atlas-software` Environment. If network access is unavailable, retain the manual path. Do not use an Atlas pull agent or an unattended hardware Runner.
 
-Deploy Atlas software separately from future demo-computer software. The first package is a versioned source archive; Atlas builds it for ARM64. A release manifest records the tag, component commits, ROS distro, SHA-256, and Atlas test record. Keep releases in versioned directories with `current` and `previous` links. The deploy account has no unnecessary sudo or actuator permission.
+The current architecture runs online services on Atlas; the demo computer is a browser, not a deployment unit. The first package is a versioned source archive built on Atlas for ARM64. Its manifest records tag, source/tested commits, ROS distro, architecture and the Atlas record; a companion SHA-256 verifies the archive. Keep releases in versioned directories with `current` and `previous` links. The deploy account has no unnecessary sudo or actuator permission.
 
-`deploy.sh` verifies the checksum, extracts to a temporary directory, builds and tests there, runs a no-motion smoke test, and switches `current` only after success. A failed deployment leaves the previous version intact. `rollback --to <version>` restores a known package and repeats the smoke test. The script never starts real-arm motion. Add `systemd` for stable long-running services later; it is not required for early manual launch and debugging.
+`scripts/deploy.sh` verifies the checksum and regular-file archive, builds/tests in the candidate's final version directory, and switches `current` after software checks. Post-switch smoke failure restores the old pointer. Failed candidates and logs remain for diagnosis. `rollback --to <version>` selects a validated package and repeats smoke checks. Stop existing tasks/services before installation; pointer switching does not restart running processes. The script never starts real-arm motion. Add service lifecycle management separately after manual delivery is validated.
 
 Before the first automated deployment, manually install two harmless software versions and perform a rollback. Deployments use protected tags or manual workflow approval; PR jobs never receive Atlas SSH credentials.
 
@@ -58,7 +63,7 @@ Use CALMS as a checklist: shared ownership and review (**Culture**), GitHub Acti
 
 ## Implementation Order
 
-Write and review this policy first. Then add the fixed CI container and fast checks, enable ROS CI after its environment is stable, validate Atlas records, and only then implement the manual deployment script. Add protected SSH CD after the script and rollback have been tested. Do not create workflow files, deployment scripts, or remote settings until their implementation is reviewed against this document.
+Review policy and implementation separately. Source boundaries, fast CI, optional ROS CI and manual delivery tooling are now prepared locally. Pin the actual image, run CI, enable protection, validate Atlas dependencies and rehearse two versions plus rollback before enabling release. Add protected SSH CD only after a separate review. Local tooling tests do not prove that GitHub or Atlas is configured.
 
 ## Sources
 

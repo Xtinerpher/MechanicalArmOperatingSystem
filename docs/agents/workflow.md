@@ -16,7 +16,7 @@
 
 ## Hardware Evidence
 
-Run ROS 2 build, tests, launch, and device checks in the Atlas Humble environment initialized by `remote-robotic-arm/RobotArm/ros2_dofbot_ws/setenv.sh`. Keep local logic tests, ROS package checks, simulation, and physical acceptance as separate evidence. Test color/coordinate transforms and task-state transitions without hardware where possible; measure detector performance on Atlas and record physical placement separately from a completed motion sequence.
+Run ROS 2 checks on Atlas in Humble. Existing course experiments use `remote-robotic-arm/RobotArm/ros2_dofbot_ws/setenv.sh`; clean candidates and versioned releases use `scripts/atlas/checks.sh` in a fresh Conda shell to avoid loading the course overlay. See [workflow setup](../workflow-setup.md) for activation and delivery. Keep local logic tests, ROS package checks, simulation, and physical acceptance as separate evidence. Test color/coordinate transforms and task-state transitions without hardware where possible; measure detector performance on Atlas and record physical placement separately from a completed motion sequence.
 
 ## References
 
