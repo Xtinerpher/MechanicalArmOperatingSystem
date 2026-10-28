@@ -4,22 +4,30 @@
 决策见 [Git 与 DevOps](agents/git-devops.md)；旧原生库的边界见
 [ADR 0003](adr/0003-layered-ci-and-manual-delivery.md)。
 
-## 当前状态（2026-10-27）
+## 当前状态（2026-10-28）
 
-[PR #3](https://github.com/Xtinerpher/MechanicalArmOperatingSystem/pull/3) 已合并，
-[main CI](https://github.com/Xtinerpher/MechanicalArmOperatingSystem/actions/runs/40461209155)
-的快速检查和 `ci-gate` 成功，ROS job 按设计跳过。源码白名单和人工交付工具已入库。
-后续工作统一跟踪在 [Issue #4](https://github.com/Xtinerpher/MechanicalArmOperatingSystem/issues/4)。
+[PR #5](https://github.com/Xtinerpher/MechanicalArmOperatingSystem/pull/5) 已 squash 合并。
+ROS Actions 演练在提交 `42cd37b` 上通过，
+[合并后的 main CI](https://github.com/Xtinerpher/MechanicalArmOperatingSystem/actions/runs/40512142218)
+在提交 `968f6f8` 上通过，`fast-checks`、`ros-build-test` 和 `ci-gate` 均成功。
+仓库变量 `ROS_CI_ENABLED=true` 已设置，后续相关 ROS 变更会自动选择 ROS job。
+实时进度和证据统一跟踪在 [Issue #4](https://github.com/Xtinerpher/MechanicalArmOperatingSystem/issues/4)。
 
-本轮已核验真实 Humble 镜像 digest。ROS Actions 演练、管理员门禁设置、本机 Docker、
-Atlas 完整构建和双版本交付/回滚仍需实际结果；文件存在不表示这些步骤通过。
+已完成真实 Humble 镜像 digest 核验和无运动 ROS 模型 CI 验证。
+管理员门禁设置、远端 triage 标签补齐、Atlas 完整构建、
+双版本交付/回滚以及文档路径选择验证仍待实际结果；文件存在不表示这些步骤通过。
 当前协作者账号只有写权限，管理员设置由仓库所有者执行。
+
+首版方案已确定新增 `dofbot_sorting`、FastAPI 和 Vue 3，但应用包、前端工程、
+Node 构建与静态产物校验尚未实现。下文现有命令不代表这些能力已就绪；
+待实施范围见[第八节](#8-首版应用的工作流增量待实施)。
 
 ## 1. 日常 Git 与源码边界
 
 新任务从最新 `main` 创建 `feat/<issue>-<slug>`、`fix/<issue>-<slug>`、
 `docs/<issue>-<slug>` 或 `chore/<issue>-<slug>`；提交采用 `type: imperative summary`，
-正文记录原因、方案和影响。Issue #4 的分支为 `chore/4-workflow-activation`。
+正文记录原因、方案和影响。已合并的 Issue #4 工作分支为
+`chore/4-workflow-activation`；新任务应从最新 `main` 创建分支。
 
 Agent 创建分支、提交、推送和合并前，向用户说明名称、内容和验证结果并取得审批。
 合并审批同时授权 GitHub 自动删除该 PR 的远程分支；本地分支删除另行审批。
@@ -57,11 +65,13 @@ python3 scripts/ci/pin_ros_image.py --check
 ```
 
 `ci/ros-base-image.txt` 固定基础镜像，APT/rosdep 包仍可能更新；保存实际包版本清单。
-在审批并推送固定 digest 的分支后，演练该分支的 CI：
+在审批并推送固定 digest 的审查分支后，演练该分支的 CI：
 
 ```bash
-gh workflow run ci.yml --ref chore/4-workflow-activation -f run_ros=true
+gh workflow run ci.yml --ref <reviewed-ref> -f run_ros=true
 ```
+
+本轮已完成的演练记录为 Run `40509736711`（提交 `42cd37b`）。
 
 检查该 SHA 的 `fast-checks`、`ros-build-test`、`ci-gate` 全部成功及 ROS 日志。
 ROS job 构建/测试 `dofbot_info`，展开 URDF，检查无 GUI launch 发布模型与关节状态；
@@ -70,7 +80,8 @@ ROS job 构建/测试 `dofbot_info`，展开 URDF，检查无 GUI launch 发布�
 `ROS_LOCALHOST_ONLY=1` 保持 DDS 只在容器内。后续再将 schema 缓存到镜像以恢复全程离线。
 失败时保留完整构建/运行日志；ROS job 保存测试结果、环境包版本，保留 30 天。
 
-演练通过、PR 审批合并、main 验证后，设置仓库变量并核对后续运行：
+演练通过、PR 审批合并、main 验证后，由仓库所有者设置仓库变量并核对后续运行。
+本项目当前已完成此步骤，变量值应保持为 `true`：
 
 ```bash
 gh variable set ROS_CI_ENABLED --body true
@@ -108,6 +119,10 @@ docker buildx version
 bash scripts/ci/run_ros.sh
 ```
 
+本机验证已完成：Docker Desktop 4.89.0、Docker Engine 29.7.2、Buildx 0.36.1，
+`bash scripts/ci/run_ros.sh` 返回码为 0。输出中的
+`joint_state_publisher` `exit code -2` 来自测试完成后的预期 SIGINT 清理，
+不表示 URDF 或模型检查失败；同时应看到 `PASS: URDF expands`。
 这让以后 ROS 修改可在推送前本地演练。固定基础镜像与 GitHub 相同；
 容器成功仍不能替代 Atlas 的 ARM64、旧原生依赖和设备验收。
 
@@ -136,6 +151,10 @@ bash scripts/atlas/checks.sh /absolute/candidate/ros2_dofbot_ws
 实物放置独立于 `MotionStatus=completed`，未测项目标记原因。
 
 ## 7. 人工源码交付与回滚
+
+本节描述当前源码交付工具。正式打包、Release、安装切换与双版本回滚属于首板之后的
+交付里程碑，不是最小完整演示的前置条件。现有 `delivery.py package` 只读取 Git 源码，
+不会携带 CI 的 Vue `dist/`；应用落地后必须先完成第八节的发布扩展，才能用于完整 Web 交付。
 
 软件验证后提交包含 `Commit: <完整测试SHA>`、`Software result: passed` 的记录。
 记录提交可晚于测试提交，但源码及工具必须一致。main CI 成功后，经审批创建并推送
@@ -175,3 +194,50 @@ bash scripts/deploy.sh rollback --root /home/HwHiAiUser/arm-releases \
 `workspace/install/setup.bash`，再人工启动所需软件。
 
 Issue/PR/日志用于观察交付时间、失败恢复、F1–F4 和安全停止；数据充分后再考虑仪表盘。
+
+## 8. 首版应用的工作流增量（待实施）
+
+以下是 2026-10-28 确认的实施要求，不是当前脚本已经支持的命令或通过记录。
+需求及验收依据见[概要设计](概要设计.md)与[最小完整演示 Spec](specs/最小完整演示.md)。
+
+| 工作 | 当前状态 | 后续实施与验收 |
+| --- | --- | --- |
+| 接口与应用 | Docker 仅构建测试 `dofbot_info` | 新接口仍归此包；新增一个 `dofbot_sorting` Python 应用包，Docker 明确选择两包构建测试，以替身替代真实运动学及设备 |
+| 原生依赖 | `dofbot_moveit` 仅在 ARM64 完整构建，Docker 只注册模型资源 | 保留边界；应用不链接课程库，真实启动需要课程运动学服务；Atlas 检查显式覆盖应用与课程两个顶层包及依赖 |
+| 视觉 | 未接入正式推理应用 | CI 测前后处理、坐标和候选解析；权重/`.om` 不进入普通 CI，Atlas 单独测真实推理、输出一致性和耗时 |
+| Web 运行 | 尚无 FastAPI 工程 | 单 Uvicorn worker，进程内 rclpy 客户端与独立 executor 线程；测试请求超时、服务不可用及退出清理，协调节点持有真实浏览器心跳超时判断 |
+| Vue 构建 | 尚无前端工程或 lockfile | `dofbot_sorting/web/` 使用 Vue 3、Node 22 LTS 和 `npm ci`；固定具体 Node/npm 版本，Docker 和 GitHub 使用相同输入；安装静态资源至应用 share 目录 |
+| CI 选择与汇总 | 当前 ROS 输入路径选择与 `ci-gate` 已启用 | 纳入应用、前端/lockfile、依赖及新增构建工具；所选检查失败、取消或意外跳过必须阻断，保存前端测试与构建日志及产物 |
+| Atlas 候选 | 现有脚本只测课程包及无运动模型 | 保留旧检查，增加应用包、来源清单、FastAPI 页面/静态资源/API 与替身 ROS 检查；软件检查不得加载真实执行器或触发动作 |
+
+G1 固定 Atlas Python 解释器路径/版本、Conda、rclpy、生成接口和推理运行时的兼容组合；
+先验证实际导入与调用，不能仅凭环境名 `ros-arm-env` 推断兼容。G1 建立应用检查入口，
+G2 加入定位/动作约束测试，G3 加入批次行为与 ROS 集成，G4 完成 Web 构建和候选交付。
+具体应用依赖据此声明，CI 不因模块导入而强制加载 Atlas 设备库。
+
+### 首板候选组装
+
+1. 选取指定源码完整 SHA 的成功 CI；来源清单记录实际 checkout SHA、CI run、
+   前端产物 SHA-256/文件清单、Node/npm 版本及 lockfile 摘要。PR head 和 CI 合并提交可能不同。
+2. 人工取得这个提交的干净源码快照和对应前端产物，核对可信 CI 来源与摘要后，
+   将 `dist/` 放入应用约定目录。候选检查须强制验证，不能只在说明中建议检查；
+   产物缺失、篡改或源码不匹配均拒绝通过。Atlas 不安装 Node 或重建前端。
+3. 在最终候选目录完成应用及课程包构建测试、静态资源安装与无运动冒烟，
+   留存候选路径、来源清单、命令、环境、结果及日志。检查产物的页面和关联资源，不能只检查 API 健康状态。
+4. 从同一受测候选启动现场演示，另记录模型、标定和配置版本/摘要及实物证据。
+   候选、产物或配置变化后重验受影响部分，不回到旧课程 overlay 运行。
+
+前端生成目录不提交 Git。CI artifact 默认保留约 30 天；验收需要长期复核时，
+人工归档实际受测产物、清单及日志，不能依赖过期后的临时下载链接。
+
+### 首板后的发布扩展
+
+扩展 `delivery.py package` 及 Release 工作流，使归档接受并携带受测 CI 前端产物，
+manifest 记录源码/受测提交、前端实际构建提交及 CI run、摘要、Node/npm 和 lockfile 信息。
+修改归档内容白名单和验证规则，测试产物缺失、篡改、版本不匹配及安装后的静态资源检查；
+不通过在 Atlas 安装 Node 回避这一要求。
+
+若标签提交仅晚于软件测试提交一个证据记录提交，必须证明所有可交付输入未变，
+包括应用、前端源码、锁文件、构建/依赖声明与校验工具，并携带原受测前端产物。
+不得重新构建一个未经验收的 `dist/` 替换它。完成此扩展及双版本演练后再按第七节启用发布；
+Release 审批、人工复核和回滚规则仍适用。
