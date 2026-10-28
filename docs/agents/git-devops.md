@@ -3,8 +3,9 @@
 This repository uses a lightweight Feature Branch/GitHub Flow. The course project has one GitHub repository and one physical Atlas environment. The workflow keeps software changes reviewable while keeping real-arm actions under human control.
 
 Implementation and activation steps are in [workflow setup](../workflow-setup.md).
-Bootstrap PR #3 is merged and main fast CI passed; ROS activation, administrator settings
-and Atlas acceptance remain tracked in Issue #4. [ADR 0003](../adr/0003-layered-ci-and-manual-delivery.md)
+Workflow PR #5 is merged, main ROS CI passed, and `ROS_CI_ENABLED=true` is configured.
+Local Docker validation is recorded in the setup guide; administrator settings and Atlas
+acceptance still require their own evidence in Issue #4. [ADR 0003](../adr/0003-layered-ci-and-manual-delivery.md)
 records the accepted legacy-library boundary.
 
 ## Git Workflow
@@ -50,11 +51,43 @@ The CI container and Atlas must share the ROS distribution, dependency manifest,
 
 Save complete build, test, lint, and simulation logs for failed jobs; save `colcon test-result` for every ROS job. Keep successful summaries and artifacts for about 30 days. Do not commit generated `build/`, `install/`, or `log/` output.
 
+### Required application checks, not implemented yet
+
+The minimum demo spec includes application CI and Atlas candidate validation in G1–G4.
+Extend Docker checks to explicitly build/test `dofbot_info` and the new `dofbot_sorting`
+application package, preserving the legacy-library exclusion. Use fake ROS services and
+device adapters for batch, vision pre/postprocessing, and Web behavior. Ordinary CI does
+not download model weights or run `.om` inference. Atlas validates real inference and
+explicitly builds/tests both `dofbot_sorting` and `dofbot_moveit` with their dependencies;
+selecting only `dofbot_moveit` does not include the sibling application.
+
+Vue sources and `package-lock.json` live under the application package's `web/` directory.
+Use Node 22 LTS, a pinned Node/npm toolchain, and `npm ci` for local, Docker, and hosted
+builds. CI saves `dist/` and its provenance; generated assets are not committed. Atlas
+installs those assets with the application and serves them through FastAPI without Node.
+FastAPI uses one Uvicorn worker and an in-process rclpy client with a separate executor
+thread; test service failures, bounded waits, and lifecycle cleanup. A timed-out control
+request must not be automatically replayed.
+
+Extend path selection and `ci-gate` aggregation to cover application, frontend, lockfile,
+dependency, and build-tool changes. Selected checks must succeed. Add Atlas checks for
+frontend provenance, installed static assets, and Web/API communication with fake ROS
+services without actuator access. These are implementation requirements, not evidence
+that current workflow scripts already validate the application.
+
+For the first demo, manually assemble a clean source snapshot with frontend assets from
+successful CI for the same actual checkout SHA. Require candidate validation of the full
+SHA, CI run, artifact SHA-256/file list, Node/npm versions, and lockfile digest. Record the
+candidate directory, commands, environment, results, and separate model/calibration/config
+versions and digests. Demonstrate that candidate; never substitute a course overlay or
+another frontend build after validation. Archive accepted assets and evidence before CI
+retention expires. Candidate integrity is required even though release/rollback is deferred.
+
 ## Future Software CD
 
-The first delivery path, once rehearsed and enabled, is manual: approve a source release, publish its reviewed draft, download its assets on Atlas and run `scripts/deploy.sh`. The future path is a GitHub-hosted Runner calling that script over SSH after approval in the protected `atlas-software` Environment. If network access is unavailable, retain the manual path. Do not use an Atlas pull agent or an unattended hardware Runner.
+Formal packaging, Release publication, installation switching, and two-version rollback are a milestone after the first demo, not G1–G5 completion requirements. The first release path, once rehearsed and enabled, is manual: approve a source-plus-frontend release, publish its reviewed draft, download its assets on Atlas and run `scripts/deploy.sh`. The future path is a GitHub-hosted Runner calling that script over SSH after approval in the protected `atlas-software` Environment. If network access is unavailable, retain the manual path. Do not use an Atlas pull agent or an unattended hardware Runner.
 
-The current architecture runs online services on Atlas; the demo computer is a browser, not a deployment unit. The first package is a versioned source archive built on Atlas for ARM64. Its manifest records tag, source/tested commits, ROS distro, architecture and the Atlas record; a companion SHA-256 verifies the archive. Keep releases in versioned directories with `current` and `previous` links. The deploy account has no unnecessary sudo or actuator permission.
+The current architecture runs online services on Atlas; the demo computer is a browser, not a deployment unit. The current packaging script only archives Git sources. Before releasing the Web application, extend it to include and validate the CI-built frontend already tested on Atlas. ROS sources are built on Atlas for ARM64; Vue is not rebuilt there. Extend the manifest's tag, source/tested commits, ROS distro, architecture and Atlas record with the frontend build commit, CI run, artifact checksum, Node/npm versions and lockfile digest. A companion SHA-256 verifies the complete archive. If a later commit only records evidence, prove all deployable inputs unchanged and retain the original tested assets. Keep releases in versioned directories with `current` and `previous` links. The deploy account has no unnecessary sudo or actuator permission.
 
 `scripts/deploy.sh` verifies the checksum and regular-file archive, builds/tests in the candidate's final version directory, and switches `current` after software checks. Post-switch smoke failure restores the old pointer. Failed candidates and logs remain for diagnosis. `rollback --to <version>` selects a validated package and repeats smoke checks. Stop existing tasks/services before installation; pointer switching does not restart running processes. The script never starts real-arm motion. Add service lifecycle management separately after manual delivery is validated.
 
@@ -72,8 +105,10 @@ Review policy and implementation separately. Source boundaries and fast CI are m
 Pin the actual image and rehearse ROS checks on GitHub before enabling `ROS_CI_ENABLED`;
 configure local Docker after the hosted workflow succeeds. The owner applies protection
 and automatic remote branch deletion. Validate Atlas dependencies and rehearse two versions
-plus rollback before enabling release. Course development can use its existing symlink
-workspace; formal demonstrations, F1–F4 acceptance and releases use the validated version.
+plus rollback before enabling release, after the first-demo milestone. Implement application,
+Web and candidate checks with G1–G4. Course development can use its existing symlink
+workspace; formal demonstrations and F1–F4 acceptance use the validated candidate, while
+formal releases use the validated version directory.
 Add protected SSH CD only after a separate review.
 
 ## Sources
