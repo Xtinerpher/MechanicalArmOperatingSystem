@@ -62,6 +62,41 @@ class FakeArm:
         self.writes.append((list(values), duration))
 
 
+class FakeClock:
+    def __init__(self):
+        self.elapsed = 0.0
+
+    def sleep(self, seconds):
+        self.elapsed += seconds
+
+
+class DelayedArm:
+    """Apply a servo target only after its requested motion interval."""
+
+    def __init__(self, clock, initial_joints):
+        self.clock = clock
+        self.actual = list(initial_joints) + [20.0]
+        self.pending = None
+        self.writes = []
+        self.overwritten = 0
+
+    def _settle(self):
+        if self.pending is not None and self.clock.elapsed >= self.pending[0]:
+            self.actual = self.pending[1]
+            self.pending = None
+
+    def Arm_serial_servo_read(self, index):
+        self._settle()
+        return self.actual[index - 1]
+
+    def Arm_serial_servo_write6_array(self, values, duration):
+        self._settle()
+        if self.pending is not None:
+            self.overwritten += 1
+        self.writes.append((list(values), duration))
+        self.pending = (self.clock.elapsed + duration / 1000.0, list(values))
+
+
 def motion_config():
     return MotionConfig(
         observation_joints_deg=(90.0,) * 5,
@@ -105,6 +140,25 @@ class MotionExecutorTests(unittest.TestCase):
             ([91.0, 92.0, 93.0, 94.0, 95.0, 130.0], 700),
         ])
 
+    def test_sort_waits_for_servo_and_gripper_targets_before_advancing(self):
+        clock = FakeClock()
+        arm = DelayedArm(clock, (90.0,) * 5)
+        actuator = ArmLibActuator(arm=arm, move_duration_ms=700)
+        kinematics = FakeKinematics(KinematicsSolution(True, (100.0,) * 5))
+        executor = MotionExecutor(kinematics, actuator, motion_config())
+
+        with patch("time.sleep", side_effect=clock.sleep):
+            status = executor.execute(
+                MotionCommand("delayed-sort", "sort", PointMm(10.0, 20.0, 30.0), "harmful")
+            )
+
+        self.assertEqual(status.state, "completed")
+        self.assertEqual(len(arm.writes), 9)
+        self.assertEqual(arm.overwritten, 0)
+        self.assertIsNone(arm.pending)
+        self.assertEqual(arm.actual, [90.0] * 5 + [20.0])
+        self.assertGreaterEqual(clock.elapsed, 6.3)
+
     def test_sort_runs_known_coordinate_sequence_and_converts_mm_to_m(self):
         kinematics = FakeKinematics()
         actuator = FakeActuator()
@@ -140,6 +194,20 @@ class MotionExecutorTests(unittest.TestCase):
         self.assertEqual(status.phase, "returning_to_observe")
         self.assertEqual(actuator.moves, [(90.0,) * 5])
         self.assertEqual(actuator.reads, 1)
+
+    def test_observe_waits_before_reading_a_pose_that_is_still_moving(self):
+        clock = FakeClock()
+        arm = DelayedArm(clock, (60.0,) * 5)
+        actuator = ArmLibActuator(arm=arm, move_duration_ms=700)
+        executor = MotionExecutor(FakeKinematics(), actuator, motion_config())
+
+        with patch("time.sleep", side_effect=clock.sleep):
+            status = executor.execute(MotionCommand("delayed-observe", "observe"))
+
+        self.assertEqual(status.state, "completed")
+        self.assertEqual(arm.actual[:5], [90.0] * 5)
+        self.assertIsNone(arm.pending)
+        self.assertGreaterEqual(clock.elapsed, 0.7)
 
     def test_invalid_solution_does_not_drive_the_actuator(self):
         actuator = FakeActuator()

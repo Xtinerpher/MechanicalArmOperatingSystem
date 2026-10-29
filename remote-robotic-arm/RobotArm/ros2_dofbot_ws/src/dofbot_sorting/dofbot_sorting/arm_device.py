@@ -1,6 +1,7 @@
 """Lazy Arm_Lib adapter used only by the Atlas motion process."""
 
 import math
+import time
 from typing import Any, Sequence
 
 
@@ -45,6 +46,9 @@ class ArmLibActuator:
         self.arm.Arm_serial_servo_write6_array(
             list(joints_deg) + [gripper_deg], self.move_duration_ms
         )
+        # Serial writes return before motion finishes. Keep the worker here
+        # for the commanded interval before another phase or pose readback.
+        time.sleep(self.move_duration_ms / 1000.0)
 
     def read_joints(self) -> tuple[float, ...]:
         values = tuple(float(self.arm.Arm_serial_servo_read(index)) for index in range(1, 6))

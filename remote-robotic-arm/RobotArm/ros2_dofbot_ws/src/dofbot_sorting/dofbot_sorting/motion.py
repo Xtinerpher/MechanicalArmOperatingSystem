@@ -25,6 +25,8 @@ class KinematicsClient(Protocol):
 
 
 class Actuator(Protocol):
+    """Movement and gripper writes wait for their configured motion interval."""
+
     def move_joints(self, joints_deg: Sequence[float]) -> None: ...
 
     def set_gripper(self, angle_deg: float) -> None: ...

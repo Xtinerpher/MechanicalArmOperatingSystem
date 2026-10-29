@@ -29,7 +29,11 @@ The YAML must supply `observation_joints_deg`, `joint_limits_deg`, each
 `bin_<id>_mm` point, the three measured heights, gripper angles,
 `observation_tolerance_deg`, `orientation_rpy_rad` and `move_duration_ms`. The
 node has no safe hardware defaults. `observe` moves to the configured pose and
-verifies servo readback. `sort` executes approaching,
+verifies servo readback after the motion interval. Every Arm_Lib pose or
+gripper write waits `move_duration_ms` in the execution worker before the next
+write or observation readback; the ROS executor remains available for stop
+requests. This waits the commanded interval and does not independently prove
+physical arrival. `sort` executes approaching,
 gripping, lifting, transferring, releasing and returning-to-observe. A
 kinematics timeout, device communication error or invalid readback is reported
 as `unknown` when execution state cannot be established, and is never retried.
@@ -38,6 +42,11 @@ The motion node defaults to the root `/kinematics` service exposed by
 substitute endpoint. The course service retains its legacy tool-offset
 compensation for targets below 0.2 m, so those heights and orientations require
 G1/G2 measurement before physical use.
+
+Set the client's motion timeout to cover the complete measured sequence and
+kinematics/communication overhead. A sort sends nine timed servo-array writes,
+including gripper commands: at 700 ms each, the motion intervals alone total
+6.3 seconds, exceeding `SortingClient.motion()`'s default five-second timeout.
 
 From the repository root, run `bash scripts/ci/run_ros.sh` for the pinned Humble
 Docker build, package tests and installed process smoke. It builds only

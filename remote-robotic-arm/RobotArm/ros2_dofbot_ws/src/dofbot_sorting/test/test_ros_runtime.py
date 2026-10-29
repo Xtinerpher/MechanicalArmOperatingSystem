@@ -62,13 +62,21 @@ class RosRuntimeTests(unittest.TestCase):
         self.assertEqual([item.state for item in feedback], ["accepted", "running"])
         self.assertTrue(all(item.command_id == "observe-ros" for item in feedback))
 
-    def test_motion_action_node_runs_executor_on_a_worker_without_asyncio(self):
+    def test_motion_action_node_services_stop_while_worker_waits(self):
         from dofbot_sorting.motion import MotionConfig, PointMm
         from dofbot_sorting.ros_motion import MotionActionNode
         from dofbot_info.action import Motion
+        from rclpy.executors import SingleThreadedExecutor
+        from std_srvs.srv import Trigger
+
+        moving = Event()
+        arrived = Event()
 
         class FakeActuator:
             def move_joints(self, joints):
+                moving.set()
+                if not arrived.wait(timeout=5.0):
+                    raise TimeoutError("test device did not finish moving")
                 self.joints = tuple(joints)
 
             def set_gripper(self, angle):
@@ -94,16 +102,42 @@ class RosRuntimeTests(unittest.TestCase):
             context=self.context, namespace=namespace,
             kinematics=object(), actuator=FakeActuator(), config=config,
         )
-        self.executor.add_node(node)
+        executor = SingleThreadedExecutor(context=self.context)
+        executor.add_node(node)
+        executor_thread = Thread(target=executor.spin)
+        executor_thread.start()
         client = self.client.__class__(context=self.context, namespace=namespace)
+        stop_client = self.client.node.create_client(Trigger, f"/{namespace}/motion_stop")
+        results = []
+        motion_thread = Thread(target=lambda: results.append(client.motion(
+            Motion.Goal(command_id="executor-observe", action="observe")
+        )))
+        motion_thread.start()
         try:
-            result = client.motion(Motion.Goal(command_id="executor-observe", action="observe"))
+            self.assertTrue(moving.wait(timeout=2.0), "device did not start moving")
+            self.assertTrue(stop_client.wait_for_service(timeout_sec=1.0))
+            stopped = stop_client.call_async(Trigger.Request())
+            self.client.executor.spin_until_future_complete(stopped, timeout_sec=1.0)
+            self.assertTrue(stopped.done(), "stop service blocked behind device completion")
+            self.assertTrue(stopped.result().success)
+            self.assertTrue(motion_thread.is_alive(), "motion completed before device arrival")
+            arrived.set()
+            motion_thread.join(timeout=2.0)
+            self.assertFalse(motion_thread.is_alive())
+            result = results[0]
             self.assertEqual(result.command_id, "executor-observe")
             self.assertEqual(result.state, "completed")
+            blocked = client.motion(Motion.Goal(command_id="after-moving-stop", action="observe"))
+            self.assertEqual(blocked.error_code, "stop_requested")
         finally:
+            arrived.set()
+            motion_thread.join(timeout=5.0)
             client.close()
-            self.executor.remove_node(node)
+            stop_client.destroy()
+            self.assertTrue(executor.shutdown(timeout_sec=5.0))
+            executor_thread.join(timeout=5.0)
             node.destroy_node()
+            self.assertFalse(executor_thread.is_alive())
 
     def test_motion_action_node_executes_sort_sequence_over_dds(self):
         from dofbot_sorting.motion import KinematicsSolution, MotionConfig, PointMm
