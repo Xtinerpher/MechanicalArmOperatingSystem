@@ -12,6 +12,11 @@ float64 cur_joint5
 float64 cur_joint6
 string  kin_name
 ---
+bool success
+string reason
+# Checked IK result in servo degrees, with five pose joints; gripper is separate.
+float64[] joints
+# Legacy scalar fields remain for course callers; the sorting client uses joints.
 float64 joint1
 float64 joint2
 float64 joint3

@@ -1,0 +1,20 @@
+# One observing or sorting command. pick_mm is required only for sort.
+# action is observe or sort; bin_id is harmful, kitchen, recyclable, or other.
+string command_id
+string action
+# An empty sequence means absent; sort requires exactly one base-frame mm point.
+PointMm[<=1] pick_mm
+string bin_id
+---
+string command_id
+# state is accepted, running, completed, failed, or unknown.
+string state
+string phase
+string error_code
+string reason
+---
+string command_id
+string state
+string phase
+string error_code
+string reason

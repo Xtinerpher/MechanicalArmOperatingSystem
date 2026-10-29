@@ -7,13 +7,25 @@ endif()
 
 # find dependencies
 find_package(ament_cmake REQUIRED)
+find_package(action_msgs REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
 # uncomment the following section in order to fill in
 # further dependencies manually.
 # find_package(<dependency> REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
+  "msg/PointMm.msg"
+  "msg/Detection.msg"
+  "msg/BatchEvent.msg"
   "srv/Kinemarics.srv"
+  "srv/Scan.srv"
+  "srv/BatchControl.srv"
+  "srv/BatchStatus.srv"
+  "srv/SessionHeartbeat.srv"
+  "action/Motion.action"
+  DEPENDENCIES action_msgs
 )
+
+ament_export_dependencies(action_msgs rosidl_default_runtime)
 
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)

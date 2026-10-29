@@ -1,0 +1,13 @@
+# Request one scan after the observing pose has been confirmed.
+# status is OK, CAPTURE_ERROR, INFERENCE_ERROR, or IMAGE_SAVE_ERROR.
+string batch_id
+string scan_id
+---
+string scan_id
+string status
+Detection[] detections
+string image_space
+string model_version
+string original_image_ref
+string annotated_image_ref
+string reason
