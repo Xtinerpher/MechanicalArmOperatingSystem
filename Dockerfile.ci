@@ -9,6 +9,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ros-humble-joint-state-publisher \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /project
+COPY ci/ros-schema /opt/ros-schema
+RUN cd /opt/ros-schema && sha256sum --check SHA256SUMS
+ENV XML_CATALOG_FILES=/opt/ros-schema/catalog.xml
 COPY remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_info /ws/src/dofbot_info
 RUN source /opt/ros/humble/setup.bash \
     && (test -f /etc/ros/rosdep/sources.list.d/20-default.list || rosdep init) \
