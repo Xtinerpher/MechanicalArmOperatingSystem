@@ -17,7 +17,7 @@ from dofbot_info.action import Motion
 from dofbot_info.msg import Detection
 from dofbot_info.srv import BatchControl, BatchStatus, Kinemarics, Scan, SessionHeartbeat
 
-from .contracts import MotionCommand, PointMm
+from .contracts import motion_command_from_goal
 from .substitute import SubstituteMotionExecutor
 
 
@@ -183,15 +183,7 @@ class SubstituteSortingNode(Node):
         return response
 
     async def execute_motion(self, goal_handle):
-        request = goal_handle.request
-        point_count = len(request.pick_mm)
-        pick = request.pick_mm[0] if point_count == 1 else None
-        command = MotionCommand(
-            command_id=request.command_id,
-            action=request.action if point_count <= 1 else "invalid_pick_shape",
-            pick_mm=PointMm(pick.x, pick.y, pick.z) if pick is not None else None,
-            bin_id=request.bin_id,
-        )
+        command = motion_command_from_goal(goal_handle.request)
         for state in ("accepted", "running"):
             goal_handle.publish_feedback(Motion.Feedback(
                 command_id=command.command_id, state=state,

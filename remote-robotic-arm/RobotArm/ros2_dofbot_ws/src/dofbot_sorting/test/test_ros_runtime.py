@@ -175,6 +175,136 @@ class RosRuntimeTests(unittest.TestCase):
             self.executor.remove_node(node)
             node.destroy_node()
 
+    def test_motion_action_node_uses_ros_kinematics_without_callback_group_deadlock(self):
+        from dofbot_info.action import Motion
+        from dofbot_info.srv import Kinemarics
+        from dofbot_info.msg import PointMm as RosPointMm
+        from dofbot_sorting.motion import MotionConfig, PointMm
+        from dofbot_sorting.ros_motion import MotionActionNode
+        from rclpy.executors import SingleThreadedExecutor
+        from rclpy.node import Node
+
+        class FakeActuator:
+            def move_joints(self, joints):
+                self.moves = getattr(self, "moves", [])
+                self.moves.append(tuple(joints))
+
+            def set_gripper(self, angle):
+                self.gripper = getattr(self, "gripper", [])
+                self.gripper.append(float(angle))
+
+            def read_joints(self):
+                return (90.0,) * 5
+
+        def solve(request, response):
+            response.success = request.kin_name == "ik"
+            response.reason = "" if response.success else "unexpected kinematics mode"
+            response.joints = [90.0] * 5 if response.success else []
+            return response
+
+        config = MotionConfig(
+            observation_joints_deg=(90.0,) * 5,
+            bin_points_mm={"harmful": PointMm(100.0, 100.0, 30.0)},
+            approach_height_mm=40.0,
+            lift_height_mm=50.0,
+            transfer_height_mm=30.0,
+            joint_limits_deg=((0.0, 180.0),) * 5,
+            observation_tolerance_deg=1.0,
+            gripper_open_deg=20.0,
+            gripper_closed_deg=130.0,
+            orientation_rpy_rad=(0.0, 0.0, 0.0),
+        )
+        namespace = self.namespace + "_real_kinematics"
+        kinematics_node = Node("kinematics_peer", context=self.context)
+        kinematics_node.create_service(Kinemarics, "kinematics", solve)
+        node = MotionActionNode(
+            context=self.context, namespace=namespace,
+            actuator=FakeActuator(), config=config,
+        )
+        executor = SingleThreadedExecutor(context=self.context)
+        executor.add_node(kinematics_node)
+        executor.add_node(node)
+        thread = Thread(target=executor.spin)
+        thread.start()
+        client = self.client.__class__(context=self.context, namespace=namespace)
+        try:
+            result = client.motion(
+                Motion.Goal(
+                    command_id="real-kinematics-sort",
+                    action="sort",
+                    pick_mm=[RosPointMm(x=10.0, y=20.0, z=30.0)],
+                    bin_id="harmful",
+                ),
+                timeout_sec=2.0,
+            )
+            self.assertEqual(result.state, "completed")
+        finally:
+            client.close()
+            node.destroy_node()
+            kinematics_node.destroy_node()
+            executor.shutdown(timeout_sec=5.0)
+            thread.join(timeout=5.0)
+            self.assertFalse(thread.is_alive())
+
+    def test_motion_stop_service_closes_admission_without_action_cancel(self):
+        from dofbot_info.action import Motion
+        from dofbot_info.srv import Kinemarics
+        from dofbot_sorting.motion import MotionConfig, PointMm
+        from dofbot_sorting.ros_motion import MotionActionNode
+        from rclpy.node import Node
+        from std_srvs.srv import Trigger
+
+        class FakeActuator:
+            def move_joints(self, joints):
+                self.moves = getattr(self, "moves", [])
+                self.moves.append(tuple(joints))
+
+            def set_gripper(self, angle):
+                self.gripper = getattr(self, "gripper", [])
+                self.gripper.append(float(angle))
+
+            def read_joints(self):
+                return (90.0,) * 5
+
+        config = MotionConfig(
+            observation_joints_deg=(90.0,) * 5,
+            bin_points_mm={"harmful": PointMm(100.0, 100.0, 30.0)},
+            approach_height_mm=40.0,
+            lift_height_mm=50.0,
+            transfer_height_mm=30.0,
+            joint_limits_deg=((0.0, 180.0),) * 5,
+            observation_tolerance_deg=1.0,
+            gripper_open_deg=20.0,
+            gripper_closed_deg=130.0,
+            orientation_rpy_rad=(0.0, 0.0, 0.0),
+        )
+        namespace = self.namespace + "_stop_service"
+        node = MotionActionNode(
+            context=self.context, namespace=namespace,
+            kinematics=object(), actuator=FakeActuator(), config=config,
+        )
+        self.executor.add_node(node)
+        stop_client = self.client.node.create_client(
+            Trigger, f"/{namespace}/motion_stop"
+        )
+        motion_client = self.client.__class__(context=self.context, namespace=namespace)
+        try:
+            self.assertTrue(stop_client.wait_for_service(timeout_sec=1.0))
+            stop_response = stop_client.call_async(Trigger.Request())
+            self.client.executor.spin_until_future_complete(stop_response, timeout_sec=1.0)
+            self.assertTrue(stop_response.done())
+            self.assertTrue(stop_response.result().success)
+            result = motion_client.motion(
+                Motion.Goal(command_id="after-ros-stop", action="observe")
+            )
+            self.assertEqual(result.state, "failed")
+            self.assertEqual(result.error_code, "stop_requested")
+        finally:
+            motion_client.close()
+            stop_client.destroy()
+            self.executor.remove_node(node)
+            node.destroy_node()
+
     def test_scan_and_kinematics_services_return_generated_contracts(self):
         from dofbot_info.srv import Kinemarics, Scan
 

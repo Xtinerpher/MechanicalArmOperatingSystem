@@ -79,6 +79,7 @@ image evidence. `completed` is a simulated control result, never physical placem
 | --- | --- | --- |
 | `scan` | `Scan` Service | Batch/scan ids, candidate list, scan outcome and image references |
 | `motion` | `Motion` Action | Unique command id, `observe` or `sort`, feedback and terminal status |
+| `motion_stop` | `std_srvs/Trigger` Service | Close admission for later motion goals; does not cancel or interrupt the active goal |
 | `kinematics` | `Kinemarics` Service | Substitute for the course `trial_service`; metres in, checked servo degrees out |
 | `batch_control` | `BatchControl` Service | `start`, `stop`, `close_review`, session and review note |
 | `batch_status` | `BatchStatus` Service | Query id; empty id selects the latest batch; `found=false` means absent |

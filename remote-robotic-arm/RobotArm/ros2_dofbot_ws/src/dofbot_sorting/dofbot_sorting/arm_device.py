@@ -29,19 +29,22 @@ class ArmLibActuator:
         values = tuple(float(value) for value in joints_deg)
         if len(values) != 5 or not all(math.isfinite(value) for value in values):
             raise ValueError("the actuator requires five finite pose joints")
-        self.arm.Arm_serial_servo_write6_array(
-            list(values) + [self._gripper_deg], self.move_duration_ms
-        )
+        self._write_servo_array(values, self._gripper_deg)
         self._joints_deg = values
 
     def set_gripper(self, angle_deg: float) -> None:
         angle = float(angle_deg)
         if not math.isfinite(angle):
             raise ValueError("gripper angle must be finite")
-        self.arm.Arm_serial_servo_write6_array(
-            list(self._joints_deg) + [angle], self.move_duration_ms
-        )
+        self._write_servo_array(self._joints_deg, angle)
         self._gripper_deg = angle
+
+    def _write_servo_array(
+        self, joints_deg: Sequence[float], gripper_deg: float
+    ) -> None:
+        self.arm.Arm_serial_servo_write6_array(
+            list(joints_deg) + [gripper_deg], self.move_duration_ms
+        )
 
     def read_joints(self) -> tuple[float, ...]:
         values = tuple(float(self.arm.Arm_serial_servo_read(index)) for index in range(1, 6))

@@ -7,20 +7,31 @@ from dofbot_info.action import Motion
 from dofbot_info.srv import Kinemarics
 import rclpy
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
+from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.node import Node
 from rclpy.task import Future
+from std_srvs.srv import Trigger
 
 from .arm_device import ArmLibActuator
-from .contracts import MotionCommand, PointMm
+from .contracts import PointMm, motion_command_from_goal
 from .motion import KinematicsSolution, MotionConfig, MotionExecutor
 
 
 class RosKinematicsClient:
     """Call the course kinematics service without blocking a ROS callback."""
 
-    def __init__(self, node: Node, *, service_name: str = "kinematics", timeout_sec: float = 5.0):
+    def __init__(
+        self,
+        node: Node,
+        *,
+        service_name: str = "kinematics",
+        timeout_sec: float = 5.0,
+        callback_group=None,
+    ):
         self.node = node
-        self.client = node.create_client(Kinemarics, service_name)
+        self.client = node.create_client(
+            Kinemarics, service_name, callback_group=callback_group
+        )
         self.timeout_sec = timeout_sec
 
     def solve(
@@ -63,6 +74,7 @@ class MotionActionNode(Node):
         namespace="sorting",
     ):
         super().__init__("sorting_motion", context=context, namespace=namespace)
+        self._motion_group = ReentrantCallbackGroup()
         if config is None:
             config = self._config_from_parameters()
         if kinematics is None:
@@ -71,6 +83,7 @@ class MotionActionNode(Node):
                 service_name=str(
                     self.declare_parameter("kinematics_service", "/kinematics").value
                 ),
+                callback_group=self._motion_group,
             )
         if actuator is None:
             move_duration = self.declare_parameter("move_duration_ms").value
@@ -90,6 +103,11 @@ class MotionActionNode(Node):
             self.execute_motion,
             goal_callback=self.accept_goal,
             cancel_callback=lambda _: CancelResponse.REJECT,
+            callback_group=self._motion_group,
+        )
+        self.stop_service = self.create_service(
+            Trigger, "motion_stop", self.stop_motion,
+            callback_group=self._motion_group,
         )
 
     @staticmethod
@@ -99,16 +117,7 @@ class MotionActionNode(Node):
         return GoalResponse.ACCEPT
 
     async def execute_motion(self, goal_handle):
-        request = goal_handle.request
-        point_count = len(request.pick_mm)
-        point = request.pick_mm[0] if point_count == 1 else None
-        action = request.action if point_count <= 1 else "invalid_pick_shape"
-        command = MotionCommand(
-            command_id=request.command_id,
-            action=action,
-            pick_mm=PointMm(point.x, point.y, point.z) if point is not None else None,
-            bin_id=request.bin_id,
-        )
+        command = motion_command_from_goal(goal_handle.request)
 
         def publish(status):
             goal_handle.publish_feedback(Motion.Feedback(**status.as_dict()))
@@ -136,6 +145,13 @@ class MotionActionNode(Node):
     def request_stop(self) -> None:
         """Close admission for later goals; the active sequence is untouched."""
         self.motion_executor.request_stop()
+
+    def stop_motion(self, request, response):
+        """Expose the coordinator stop seam without using Action cancellation."""
+        self.request_stop()
+        response.success = True
+        response.message = "new motion goals are blocked; the active sequence is untouched"
+        return response
 
     def destroy_node(self):
         self.motion_executor.request_stop()

@@ -1,7 +1,13 @@
 import math
+from types import SimpleNamespace
 import unittest
 
-from dofbot_sorting.contracts import MotionCommand, MotionState, PointMm
+from dofbot_sorting.contracts import (
+    MotionCommand,
+    MotionState,
+    PointMm,
+    motion_command_from_goal,
+)
 from dofbot_sorting.arm_device import ArmLibActuator
 from dofbot_sorting.motion import (
     KinematicsSolution,
@@ -55,7 +61,7 @@ class FakeArm:
         self.writes.append((list(values), duration))
 
 
-def config():
+def motion_config():
     return MotionConfig(
         observation_joints_deg=(90.0,) * 5,
         bin_points_mm={"harmful": PointMm(200.0, 100.0, 30.0)},
@@ -71,6 +77,21 @@ def config():
 
 
 class MotionExecutorTests(unittest.TestCase):
+    def test_ros_goal_conversion_is_shared_and_preserves_units(self):
+        goal = SimpleNamespace(
+            command_id="goal-1",
+            action="sort",
+            pick_mm=[SimpleNamespace(x=10.0, y=20.0, z=30.0)],
+            bin_id="harmful",
+        )
+
+        command = motion_command_from_goal(goal)
+
+        self.assertEqual(
+            command,
+            MotionCommand("goal-1", "sort", PointMm(10.0, 20.0, 30.0), "harmful"),
+        )
+
     def test_arm_lib_adapter_keeps_gripper_at_the_boundary(self):
         arm = FakeArm()
         actuator = ArmLibActuator(arm=arm, move_duration_ms=700)
@@ -87,7 +108,7 @@ class MotionExecutorTests(unittest.TestCase):
         kinematics = FakeKinematics()
         actuator = FakeActuator()
         phases = []
-        executor = MotionExecutor(kinematics, actuator, config())
+        executor = MotionExecutor(kinematics, actuator, motion_config())
 
         status = executor.execute(
             MotionCommand("sort-1", "sort", PointMm(10.0, 20.0, 30.0), "harmful"),
@@ -110,7 +131,7 @@ class MotionExecutorTests(unittest.TestCase):
 
     def test_observe_moves_and_requires_pose_readback(self):
         actuator = FakeActuator()
-        executor = MotionExecutor(FakeKinematics(), actuator, config())
+        executor = MotionExecutor(FakeKinematics(), actuator, motion_config())
 
         status = executor.execute(MotionCommand("observe-1", "observe"))
 
@@ -122,7 +143,7 @@ class MotionExecutorTests(unittest.TestCase):
     def test_invalid_solution_does_not_drive_the_actuator(self):
         actuator = FakeActuator()
         kinematics = FakeKinematics(KinematicsSolution(False, (), "unreachable"))
-        executor = MotionExecutor(kinematics, actuator, config())
+        executor = MotionExecutor(kinematics, actuator, motion_config())
 
         status = executor.execute(
             MotionCommand("bad-ik", "sort", PointMm(10.0, 20.0, 30.0), "harmful")
@@ -136,7 +157,7 @@ class MotionExecutorTests(unittest.TestCase):
     def test_failed_solution_without_a_reason_is_rejected(self):
         actuator = FakeActuator()
         executor = MotionExecutor(
-            FakeKinematics(KinematicsSolution(False, (), "")), actuator, config()
+            FakeKinematics(KinematicsSolution(False, (), "")), actuator, motion_config()
         )
 
         status = executor.execute(
@@ -150,7 +171,7 @@ class MotionExecutorTests(unittest.TestCase):
     def test_out_of_range_readback_blocks_kinematics_and_latches_review(self):
         actuator = FakeActuator(readback=(181.0,) + (90.0,) * 4)
         kinematics = FakeKinematics()
-        executor = MotionExecutor(kinematics, actuator, config())
+        executor = MotionExecutor(kinematics, actuator, motion_config())
 
         status = executor.execute(
             MotionCommand("bad-readback", "sort", PointMm(10.0, 20.0, 30.0), "harmful")
@@ -165,7 +186,7 @@ class MotionExecutorTests(unittest.TestCase):
     def test_invalid_joint_solution_does_not_drive_the_actuator(self):
         actuator = FakeActuator()
         kinematics = FakeKinematics(KinematicsSolution(True, (90.0, 91.0), ""))
-        executor = MotionExecutor(kinematics, actuator, config())
+        executor = MotionExecutor(kinematics, actuator, motion_config())
 
         status = executor.execute(
             MotionCommand("bad-joints", "sort", PointMm(10.0, 20.0, 30.0), "harmful")
@@ -182,7 +203,7 @@ class MotionExecutorTests(unittest.TestCase):
         ):
             with self.subTest(error_code=error_code):
                 actuator = FakeActuator()
-                executor = MotionExecutor(FakeKinematics(result), actuator, config())
+                executor = MotionExecutor(FakeKinematics(result), actuator, motion_config())
                 status = executor.execute(
                     MotionCommand(
                         f"bad-{error_code}", "sort", PointMm(10.0, 20.0, 30.0), "harmful"
@@ -194,7 +215,7 @@ class MotionExecutorTests(unittest.TestCase):
 
     def test_device_failure_is_unknown_and_is_not_retried(self):
         actuator = FakeActuator(fail_on_move=2)
-        executor = MotionExecutor(FakeKinematics(), actuator, config())
+        executor = MotionExecutor(FakeKinematics(), actuator, motion_config())
         command = MotionCommand("device-failure", "sort", PointMm(10.0, 20.0, 30.0), "harmful")
 
         status = executor.execute(command)
@@ -213,7 +234,7 @@ class MotionExecutorTests(unittest.TestCase):
     def test_kinematics_timeout_is_unknown_without_retry(self):
         actuator = FakeActuator()
         executor = MotionExecutor(
-            FakeKinematics(error=TimeoutError("kinematics timeout")), actuator, config()
+            FakeKinematics(error=TimeoutError("kinematics timeout")), actuator, motion_config()
         )
 
         status = executor.execute(
@@ -226,7 +247,7 @@ class MotionExecutorTests(unittest.TestCase):
 
     def test_stop_gate_rejects_a_new_command_without_driving(self):
         actuator = FakeActuator()
-        executor = MotionExecutor(FakeKinematics(), actuator, config())
+        executor = MotionExecutor(FakeKinematics(), actuator, motion_config())
         executor.request_stop()
 
         status = executor.execute(
@@ -239,7 +260,7 @@ class MotionExecutorTests(unittest.TestCase):
 
     def test_duplicate_command_id_is_rejected_before_second_execution(self):
         actuator = FakeActuator()
-        executor = MotionExecutor(FakeKinematics(), actuator, config())
+        executor = MotionExecutor(FakeKinematics(), actuator, motion_config())
         command = MotionCommand("same", "observe")
 
         first = executor.execute(command)

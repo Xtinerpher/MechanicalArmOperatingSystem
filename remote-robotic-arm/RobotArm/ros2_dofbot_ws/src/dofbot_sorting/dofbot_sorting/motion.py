@@ -462,23 +462,25 @@ class MotionExecutor:
             raise _MotionFailure(
                 "invalid_kinematics_result", "kinematics returned a non-finite joint value"
             )
-        for index, (value, (lower, upper)) in enumerate(
-            zip(joints, self.config.joint_limits_deg)
-        ):
-            if not lower <= value <= upper:
-                raise _MotionFailure(
-                    "joint_limit", f"joint {index + 1} is outside its configured limit"
-                )
+        error = self._joint_limit_error(joints, "joint")
+        if error:
+            raise _MotionFailure("joint_limit", error)
         return joints
 
     def _check_current_joints(self, joints: tuple[float, ...]) -> None:
+        error = self._joint_limit_error(joints, "readback joint")
+        if error:
+            raise _MotionFailure("joint_limit", error)
+
+    def _joint_limit_error(
+        self, joints: tuple[float, ...], label: str
+    ) -> str | None:
         for index, (value, (lower, upper)) in enumerate(
             zip(joints, self.config.joint_limits_deg)
         ):
             if not lower <= value <= upper:
-                raise _MotionFailure(
-                    "joint_limit", f"readback joint {index + 1} is outside its configured limit"
-                )
+                return f"{label} {index + 1} is outside its configured limit"
+        return None
 
     @staticmethod
     def _validate_command(command: MotionCommand) -> str:

@@ -70,6 +70,22 @@ class MotionCommand:
         )
 
 
+def motion_command_from_goal(goal: Any) -> MotionCommand:
+    """Convert a generated Motion goal at the ROS boundary.
+
+    Keeping this conversion in the pure contract module makes the real and
+    substitute Action servers apply the same bounded-point validation.
+    """
+    point_count = len(goal.pick_mm)
+    point = goal.pick_mm[0] if point_count == 1 else None
+    return MotionCommand(
+        command_id=goal.command_id,
+        action=goal.action if point_count <= 1 else "invalid_pick_shape",
+        pick_mm=PointMm(point.x, point.y, point.z) if point is not None else None,
+        bin_id=goal.bin_id,
+    )
+
+
 @dataclass(frozen=True)
 class MotionStatus:
     """A status value returned for a command or reported as action feedback."""
