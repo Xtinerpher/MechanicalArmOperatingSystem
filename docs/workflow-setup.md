@@ -18,8 +18,8 @@ ROS Actions 演练在提交 `42cd37b` 上通过，
 双版本交付/回滚以及文档路径选择验证仍待实际结果；文件存在不表示这些步骤通过。
 当前协作者账号只有写权限，管理员设置由仓库所有者执行。
 
-首版方案已确定新增 `dofbot_sorting`、FastAPI 和 Vue 3。Issue #6 已建立接口与
-无运动应用替身；两包 Docker 接入、视觉、批次、FastAPI、前端构建与静态产物校验
+首版方案已确定新增 `dofbot_sorting`、FastAPI 和 Vue 3。Issue #6 已建立接口包、
+无运动应用替身及两包 Docker 构建入口；视觉、批次、FastAPI、前端构建与静态产物校验
 仍未实现。下文现有命令不代表后续能力已就绪；
 待实施范围见[第八节](#8-首版应用的工作流增量待实施)。
 
@@ -75,7 +75,8 @@ gh workflow run ci.yml --ref <reviewed-ref> -f run_ros=true
 本轮已完成的演练记录为 Run `40509736711`（提交 `42cd37b`）。
 
 检查该 SHA 的 `fast-checks`、`ros-build-test`、`ci-gate` 全部成功及 ROS 日志。
-ROS job 构建/测试 `dofbot_info`，展开 URDF，检查无 GUI launch 发布模型与关节状态；
+ROS job 构建/测试 `dofbot_info` 与 `dofbot_sorting`，验证生成接口及替身 ROS 通信、
+安装后的无运动启动/退出，再展开 URDF，检查无 GUI launch 发布模型与关节状态；
 不构建旧 ARM64 运动学服务，也不宣称进行物理仿真。
 ROS schema 已固定版本及校验和缓存到镜像，XML catalog 解析原 schema URL；
 运行阶段使用 `--network none`，`ROS_LOCALHOST_ONLY=1` 保持 DDS 只在容器内。
@@ -205,7 +206,7 @@ Issue/PR/日志用于观察交付时间、失败恢复、F1–F4 和安全停止
 
 | 工作 | 当前状态 | 后续实施与验收 |
 | --- | --- | --- |
-| 接口与应用 | Issue #6 已建立 `dofbot_info` 新接口与 `dofbot_sorting` Python 应用替身；Docker 仍只选择接口包 | 待接入两包 Docker 构建测试；后续视觉、批次和 Web 继续在此边界扩展 |
+| 接口与应用 | Issue #6 已建立 `dofbot_info` 新接口、`dofbot_sorting` Python 应用替身及两包构建测试 | 后续视觉、批次和 Web 继续在此边界扩展；Docker 以替身替代真实运动学及设备 |
 | 原生依赖 | `dofbot_moveit` 仅在 ARM64 完整构建，Docker 只注册模型资源 | 保留边界；应用不链接课程库，真实启动需要课程运动学服务；Atlas 检查显式覆盖应用与课程两个顶层包及依赖 |
 | 视觉 | 未接入正式推理应用 | CI 测前后处理、坐标和候选解析；权重/`.om` 不进入普通 CI，Atlas 单独测真实推理、输出一致性和耗时 |
 | Web 运行 | 尚无 FastAPI 工程 | 单 Uvicorn worker，进程内 rclpy 客户端与独立 executor 线程；测试请求超时、服务不可用及退出清理，协调节点持有真实浏览器心跳超时判断 |

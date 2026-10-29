@@ -5,6 +5,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive ROS_DISTRO=humble
 RUN apt-get update && apt-get install -y --no-install-recommends \
       python3-colcon-common-extensions python3-rosdep python3-yaml \
+      python3-setuptools \
       ros-humble-xacro ros-humble-robot-state-publisher \
       ros-humble-joint-state-publisher \
     && rm -rf /var/lib/apt/lists/*
@@ -13,6 +14,7 @@ COPY ci/ros-schema /opt/ros-schema
 RUN cd /opt/ros-schema && sha256sum --check SHA256SUMS
 ENV XML_CATALOG_FILES=/opt/ros-schema/catalog.xml
 COPY remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_info /ws/src/dofbot_info
+COPY remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_sorting /ws/src/dofbot_sorting
 RUN source /opt/ros/humble/setup.bash \
     && (test -f /etc/ros/rosdep/sources.list.d/20-default.list || rosdep init) \
     && rosdep update --rosdistro humble \

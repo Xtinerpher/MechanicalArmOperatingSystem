@@ -15,6 +15,12 @@ ros2 service call /sorting/scan dofbot_info/srv/Scan \
   '{batch_id: batch-1, scan_id: scan-1}'
 ```
 
+From the repository root, run `bash scripts/ci/run_ros.sh` for the pinned Humble
+Docker build, package tests and installed process smoke. It builds only
+`dofbot_info` and `dofbot_sorting`; model display uses course resources without
+loading the ARM64 library. Tests run with network access disabled and a cached
+ROS XML schema. Package and ROS logs are saved under ignored `artifacts/ros/`.
+
 For the pure Python boundary without ROS:
 
 ```bash

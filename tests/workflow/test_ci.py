@@ -77,6 +77,20 @@ class ChangeSelectionTests(unittest.TestCase):
         head = self.commit('docs/guide.md', '# Guide\n')
         self.assertEqual(self.select({'pull_request': {'base': {'sha': self.base}, 'head': {'sha': head}}}), 'ros=false')
 
+    def test_sorting_interfaces_application_dependencies_and_tools_select_ros(self):
+        for path in [
+            'remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_info/action/Motion.action',
+            'remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_sorting/package.xml',
+            'remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_sorting/setup.py',
+            'remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_sorting/dofbot_sorting/ros_client.py',
+            'ci/ros-schema/catalog.xml', 'scripts/ci/ros_checks.sh',
+            'tests/workflow/test_ci.py', 'Dockerfile.ci',
+        ]:
+            with self.subTest(path=path):
+                before = self.git('rev-parse', 'HEAD')
+                head = self.commit(path, 'changed check input\n')
+                self.assertEqual(self.select({'before': before, 'after': head}, 'push'), 'ros=true')
+
     def test_source_push_selects_ros_including_deletions(self):
         head = self.commit('remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/pkg/package.xml', '<package/>')
         event = {'before': self.base, 'after': head}
