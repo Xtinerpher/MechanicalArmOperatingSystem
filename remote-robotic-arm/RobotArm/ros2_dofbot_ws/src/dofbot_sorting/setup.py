@@ -1,0 +1,26 @@
+from setuptools import find_packages, setup
+
+
+package_name = "dofbot_sorting"
+
+setup(
+    name=package_name,
+    version="0.1.0",
+    packages=find_packages(exclude=["test"]),
+    data_files=[
+        ("share/ament_index/resource_index/packages", ["resource/" + package_name]),
+        ("share/" + package_name, ["package.xml", "README.md"]),
+    ],
+    install_requires=["setuptools"],
+    zip_safe=True,
+    description="No-motion sorting application boundary and substitute runtime.",
+    license="TODO",
+    tests_require=["pytest"],
+    entry_points={
+        "console_scripts": [
+            "dofbot_sorting = dofbot_sorting.main:main",
+            "sorting_substitute = dofbot_sorting.ros_substitute:main",
+            "sorting_smoke = dofbot_sorting.ros_smoke:main",
+        ],
+    },
+)

@@ -1,0 +1,240 @@
+"""Exercise generated contracts over DDS using only substitute devices."""
+
+from threading import Event, Thread
+import unittest
+from uuid import uuid4
+
+try:
+    import rclpy
+except ModuleNotFoundError as error:
+    if error.name != "rclpy":
+        raise
+    rclpy = None
+
+
+@unittest.skipIf(rclpy is None, "Humble integration tests run in Docker")
+class RosRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        from rclpy.context import Context
+        from rclpy.executors import MultiThreadedExecutor
+        from dofbot_sorting.ros_client import SortingClient
+        from dofbot_sorting.ros_substitute import SubstituteSortingNode
+
+        self.context = Context()
+        rclpy.init(context=self.context)
+        self.namespace = "sorting_test_" + uuid4().hex
+        self.server = SubstituteSortingNode(
+            context=self.context, namespace=self.namespace,
+            motion_outcomes={"failed": "failed", "unknown": "unknown"},
+            motion_delays={"timed-out": 0.2, "motion-shutdown": 30.0},
+            scan_delays={"scan-late": 0.2, "scan-shutdown": 30.0},
+        )
+        self.executor = MultiThreadedExecutor(num_threads=4, context=self.context)
+        self.executor.add_node(self.server)
+        self.thread = Thread(target=self.executor.spin)
+        self.thread.start()
+        self.client = SortingClient(context=self.context, namespace=self.namespace)
+        self.addCleanup(self.close_runtime)
+
+    def close_runtime(self):
+        self.client.close()
+        stopped = Event()
+        self.server.stop().add_done_callback(lambda _: stopped.set())
+        self.assertTrue(stopped.wait(timeout=1.0), "pending requests did not stop")
+        self.assertTrue(self.executor.shutdown(timeout_sec=5), "executor cleanup timed out")
+        self.thread.join(timeout=5)
+        self.server.destroy_node()
+        self.context.shutdown()
+        self.assertFalse(self.thread.is_alive(), "substitute executor did not stop")
+
+    def test_observe_uses_generated_action_and_returns_correlated_feedback(self):
+        from dofbot_info.action import Motion
+
+        feedback = []
+        result = self.client.motion(
+            Motion.Goal(command_id="observe-ros", action="observe"),
+            feedback_callback=lambda message: feedback.append(message.feedback),
+        )
+
+        self.assertEqual(result.command_id, "observe-ros")
+        self.assertEqual(result.state, "completed")
+        self.assertEqual([item.state for item in feedback], ["accepted", "running"])
+        self.assertTrue(all(item.command_id == "observe-ros" for item in feedback))
+
+    def test_scan_and_kinematics_services_return_generated_contracts(self):
+        from dofbot_info.srv import Kinemarics, Scan
+
+        scan = self.client.scan(Scan.Request(batch_id="batch-1", scan_id="scan-1"))
+        self.assertEqual(scan.scan_id, "scan-1")
+        self.assertEqual(scan.status, "OK")
+        self.assertEqual(len(scan.detections), 1)
+        self.assertEqual(scan.detections[0].color, "red")
+        self.assertEqual(list(scan.detections[0].bbox_px), [10, 20, 30, 40])
+        self.assertEqual(scan.original_image_ref, "substitute://batch-1/scan-1/original")
+        self.assertEqual(scan.annotated_image_ref, "substitute://batch-1/scan-1/annotated")
+        self.assertEqual(scan.image_space, "substitute-calibration-640x480")
+
+        solution = self.client.kinematics(Kinemarics.Request(kin_name="ik", tar_y=0.2))
+        self.assertTrue(solution.success)
+        self.assertEqual(solution.reason, "")
+        self.assertEqual(solution.joint1, 90.0)
+        self.assertEqual(list(solution.joints), [90.0] * 5)
+
+    def test_batch_service_validates_control_and_answers_authoritative_state(self):
+        from dofbot_info.srv import BatchControl, BatchStatus, SessionHeartbeat
+
+        started = self.client.control(BatchControl.Request(
+            action="start", expected_colors=["red"], session_id="browser-1",
+        ))
+        self.assertTrue(started.accepted)
+        self.assertEqual(started.state, "running")
+        self.assertTrue(started.batch_id)
+        current = self.client.status(BatchStatus.Request(batch_id=started.batch_id))
+        self.assertTrue(current.found)
+        self.assertEqual(current.state, "running")
+        self.assertEqual(current.expected_colors, ["red"])
+        heartbeat = self.client.heartbeat(SessionHeartbeat.Request(
+            batch_id=started.batch_id, session_id="browser-1",
+        ))
+        self.assertTrue(heartbeat.accepted)
+        rejected = self.client.control(BatchControl.Request(
+            action="close_review", batch_id=started.batch_id, session_id="browser-1",
+            review_note="checked by operator",
+        ))
+        self.assertFalse(rejected.accepted)
+        self.assertIn("needs_review", rejected.reason)
+        stopped = self.client.control(BatchControl.Request(
+            action="stop", batch_id=started.batch_id, session_id="browser-1",
+        ))
+        self.assertEqual(stopped.state, "stopped")
+        self.assertTrue(stopped.accepted)
+
+    def test_missing_service_and_action_have_bounded_explicit_results(self):
+        from dofbot_info.action import Motion
+        from dofbot_info.srv import Scan
+        from dofbot_sorting.ros_client import ServiceUnavailable, SortingClient
+
+        missing = SortingClient(context=self.context, namespace=self.namespace + "_missing")
+        try:
+            with self.assertRaises(ServiceUnavailable):
+                missing.scan(Scan.Request(scan_id="missing"), timeout_sec=0.05)
+            result = missing.motion(Motion.Goal(command_id="missing", action="observe"),
+                                    timeout_sec=0.05)
+            self.assertEqual(result.state, "failed")
+            self.assertEqual(result.error_code, "service_unavailable")
+        finally:
+            missing.close()
+
+    def test_motion_callback_failure_returns_a_correlated_unknown_result(self):
+        from rclpy.action import ActionServer
+        from rclpy.node import Node
+        from dofbot_info.action import Motion
+        from dofbot_sorting.ros_client import SortingClient
+
+        def fail_execution(goal_handle):
+            raise RuntimeError("simulated peer failure")
+
+        namespace = self.namespace + "_broken"
+        node = Node("broken_motion_peer", context=self.context, namespace=namespace)
+        action = ActionServer(node, Motion, "motion", fail_execution)
+        self.executor.add_node(node)
+        client = SortingClient(context=self.context, namespace=namespace)
+        try:
+            result = client.motion(Motion.Goal(command_id="broken-peer", action="observe"))
+            self.assertEqual(result.command_id, "broken-peer")
+            self.assertEqual(result.state, "unknown")
+            self.assertEqual(result.error_code, "invalid_result")
+            self.assertTrue(result.reason)
+        finally:
+            client.close()
+            self.executor.remove_node(node)
+            action.destroy()
+            node.destroy_node()
+
+    def test_sort_requires_an_optional_point_and_a_known_bin(self):
+        from dofbot_info.action import Motion
+        from dofbot_info.msg import PointMm
+
+        for index, points, bin_id in [(1, [], "harmful"),
+                                      (2, [PointMm(x=10.0, y=20.0, z=30.0)], "invalid")]:
+            result = self.client.motion(Motion.Goal(
+                command_id=f"invalid-{index}", action="sort", pick_mm=points, bin_id=bin_id,
+            ))
+            self.assertEqual(result.state, "failed")
+            self.assertEqual(result.error_code, "invalid_command")
+        valid = self.client.motion(Motion.Goal(
+            command_id="sort-mm", action="sort",
+            pick_mm=[PointMm(x=10.0, y=20.0, z=30.0)], bin_id="harmful",
+        ))
+        self.assertEqual(valid.state, "completed")
+
+    def test_failed_unknown_and_duplicate_ids_are_visible_over_dds(self):
+        from dofbot_info.action import Motion
+
+        for command_id, expected in [("failed", "failed"), ("unknown", "unknown")]:
+            result = self.client.motion(Motion.Goal(command_id=command_id, action="observe"))
+            self.assertEqual(result.state, expected)
+            self.assertTrue(result.reason)
+            duplicate = self.client.motion(Motion.Goal(command_id=command_id, action="observe"))
+            self.assertEqual(duplicate.error_code, "duplicate_command_id")
+            self.assertEqual(duplicate.state, expected)
+
+    def test_timeout_keeps_unknown_and_allows_status_calls_during_execution(self):
+        from dofbot_info.action import Motion
+        from dofbot_info.srv import BatchStatus, Scan
+        from dofbot_sorting.ros_client import RequestTimeout
+
+        # Establish discovery before measuring a result deadline.
+        self.client.status(BatchStatus.Request())
+        with self.assertRaises(RequestTimeout):
+            self.client.scan(Scan.Request(scan_id="scan-late"), timeout_sec=0.05)
+        result = self.client.motion(Motion.Goal(command_id="timed-out", action="observe"),
+                                    timeout_sec=0.05)
+        self.assertEqual(result.state, "unknown")
+        self.assertEqual(result.error_code, "timeout")
+        self.client.status(BatchStatus.Request(), timeout_sec=0.05)
+        duplicate = self.client.motion(Motion.Goal(command_id="timed-out", action="observe"))
+        self.assertEqual(duplicate.error_code, "duplicate_command_id")
+
+    def test_pending_requests_stop_without_waiting_for_fixture_delays(self):
+        from dofbot_info.action import Motion
+        from dofbot_info.srv import Scan
+        from dofbot_sorting.ros_client import RequestTimeout
+
+        with self.assertRaises(RequestTimeout):
+            self.client.scan(Scan.Request(scan_id="scan-shutdown"), timeout_sec=0.05)
+        result = self.client.motion(
+            Motion.Goal(command_id="motion-shutdown", action="observe"), timeout_sec=0.05,
+        )
+        self.assertEqual(result.state, "unknown")
+        stopped = Event()
+        self.server.stop().add_done_callback(lambda _: stopped.set())
+        self.assertTrue(stopped.wait(timeout=1.0), "pending requests did not stop")
+
+    def test_review_close_requires_note_and_retains_it_in_query(self):
+        from dofbot_info.srv import BatchControl, BatchStatus
+        from dofbot_sorting.ros_client import SortingClient
+        from dofbot_sorting.ros_substitute import SubstituteSortingNode
+
+        namespace = self.namespace + "_review"
+        server = SubstituteSortingNode(
+            context=self.context, namespace=namespace,
+            initial_batch_states={"review-fixture": "needs_review"},
+        )
+        self.executor.add_node(server)
+        client = SortingClient(context=self.context, namespace=namespace)
+        try:
+            request = BatchControl.Request(
+                action="close_review", batch_id="review-fixture", session_id="browser",
+            )
+            self.assertFalse(client.control(request).accepted)
+            request.review_note = "checked physical workspace"
+            closed = client.control(request)
+            self.assertTrue(closed.accepted)
+            self.assertEqual(closed.state, "stopped")
+            saved = client.status(BatchStatus.Request(batch_id="review-fixture"))
+            self.assertEqual(saved.review_note, "checked physical workspace")
+        finally:
+            client.close()
+            self.executor.remove_node(server)
+            server.destroy_node()
