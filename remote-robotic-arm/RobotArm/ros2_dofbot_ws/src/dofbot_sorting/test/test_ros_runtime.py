@@ -1,6 +1,7 @@
 """Exercise generated contracts over DDS using only substitute devices."""
 
 from threading import Event, Thread
+import time
 import unittest
 from uuid import uuid4
 
@@ -120,8 +121,10 @@ class RosRuntimeTests(unittest.TestCase):
                 missing.scan(Scan.Request(scan_id="missing"), timeout_sec=0.05)
             result = missing.motion(Motion.Goal(command_id="missing", action="observe"),
                                     timeout_sec=0.05)
+            self.assertEqual(result.command_id, "missing")
             self.assertEqual(result.state, "failed")
             self.assertEqual(result.error_code, "service_unavailable")
+            self.assertTrue(result.reason)
         finally:
             missing.close()
 
@@ -176,7 +179,9 @@ class RosRuntimeTests(unittest.TestCase):
             self.assertEqual(result.state, expected)
             self.assertTrue(result.reason)
             duplicate = self.client.motion(Motion.Goal(command_id=command_id, action="observe"))
+            self.assertEqual(duplicate.command_id, command_id)
             self.assertEqual(duplicate.error_code, "duplicate_command_id")
+            self.assertTrue(duplicate.reason)
             self.assertEqual(duplicate.state, expected)
 
     def test_timeout_keeps_unknown_and_allows_status_calls_during_execution(self):
@@ -195,6 +200,96 @@ class RosRuntimeTests(unittest.TestCase):
         self.client.status(BatchStatus.Request(), timeout_sec=0.05)
         duplicate = self.client.motion(Motion.Goal(command_id="timed-out", action="observe"))
         self.assertEqual(duplicate.error_code, "duplicate_command_id")
+
+    def test_result_timeout_reconnects_for_next_goal_without_replaying_old_goal(self):
+        from dofbot_info.action import Motion
+
+        self.assertTrue(self.client.motion_client.wait_for_server(timeout_sec=1.0))
+        result = self.client.motion(
+            Motion.Goal(command_id="timed-out", action="observe"), timeout_sec=0.05,
+        )
+        self.assertEqual(result.command_id, "timed-out")
+        self.assertEqual(result.state, "unknown")
+        self.assertEqual(result.error_code, "timeout")
+        self.assertTrue(result.reason)
+        self.assertEqual(self.server.motion_executor.execution_count, 1)
+
+        next_result = self.client.motion(
+            Motion.Goal(command_id="after-timeout", action="observe"), timeout_sec=1.0,
+        )
+        self.assertEqual(next_result.command_id, "after-timeout")
+        self.assertEqual(next_result.state, "completed")
+        self.assertEqual(self.server.motion_executor.execution_count, 2)
+
+        duplicate = self.client.motion(
+            Motion.Goal(command_id="timed-out", action="observe"), timeout_sec=1.0,
+        )
+        self.assertEqual(duplicate.command_id, "timed-out")
+        self.assertEqual(duplicate.error_code, "duplicate_command_id")
+        self.assertTrue(duplicate.reason)
+
+    def test_acceptance_timeout_reconnects_for_next_goal_without_replay(self):
+        from rclpy.action import ActionServer, GoalResponse
+        from rclpy.node import Node
+        from dofbot_info.action import Motion
+        from dofbot_sorting.ros_client import SortingClient
+
+        accepted = Event()
+        executed = Event()
+        accepted_ids = []
+        executed_ids = []
+        namespace = self.namespace + "_accept_timeout"
+
+        def accept_goal(goal_request):
+            time.sleep(0.2)
+            accepted_ids.append(goal_request.command_id)
+            accepted.set()
+            return GoalResponse.ACCEPT
+
+        def execute_goal(goal_handle):
+            executed_ids.append(goal_handle.request.command_id)
+            executed.set()
+            goal_handle.succeed()
+            return Motion.Result(
+                command_id=goal_handle.request.command_id,
+                state="completed",
+                phase="returning_to_observe",
+            )
+
+        node = Node("delayed_accept_peer", context=self.context, namespace=namespace)
+        action = ActionServer(
+            node, Motion, "motion", execute_goal, goal_callback=accept_goal,
+        )
+        self.executor.add_node(node)
+        client = SortingClient(context=self.context, namespace=namespace)
+        try:
+            self.assertTrue(client.motion_client.wait_for_server(timeout_sec=1.0))
+            timed_out = client.motion(
+                Motion.Goal(command_id="accept-timeout", action="observe"),
+                timeout_sec=0.05,
+            )
+            self.assertEqual(timed_out.command_id, "accept-timeout")
+            self.assertEqual(timed_out.state, "unknown")
+            self.assertEqual(timed_out.error_code, "timeout")
+            self.assertTrue(timed_out.reason)
+            self.assertTrue(accepted.wait(timeout=2.0), "goal was not accepted")
+            self.assertTrue(executed.wait(timeout=2.0), "accepted goal was not executed")
+            self.assertEqual(accepted_ids, ["accept-timeout"])
+            self.assertEqual(executed_ids, ["accept-timeout"])
+
+            next_result = client.motion(
+                Motion.Goal(command_id="after-accept-timeout", action="observe"),
+                timeout_sec=2.0,
+            )
+            self.assertEqual(next_result.command_id, "after-accept-timeout")
+            self.assertEqual(next_result.state, "completed")
+            self.assertEqual(accepted_ids, ["accept-timeout", "after-accept-timeout"])
+            self.assertEqual(executed_ids, ["accept-timeout", "after-accept-timeout"])
+        finally:
+            client.close()
+            self.executor.remove_node(node)
+            action.destroy()
+            node.destroy_node()
 
     def test_pending_requests_stop_without_waiting_for_fixture_delays(self):
         from dofbot_info.action import Motion

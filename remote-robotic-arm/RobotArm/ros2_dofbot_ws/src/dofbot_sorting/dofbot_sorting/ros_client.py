@@ -109,5 +109,6 @@ class SortingClient:
     def close(self):
         self.motion_client.destroy()
         self.executor.remove_node(self.node)
-        self.executor.shutdown()
+        if not self.executor.shutdown(timeout_sec=5.0):
+            raise RuntimeError("sorting client executor did not stop within five seconds")
         self.node.destroy_node()

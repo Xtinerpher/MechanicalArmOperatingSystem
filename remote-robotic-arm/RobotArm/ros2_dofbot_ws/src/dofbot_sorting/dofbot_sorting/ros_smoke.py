@@ -10,15 +10,25 @@ from uuid import uuid4
 import rclpy
 from dofbot_info.action import Motion
 from dofbot_info.srv import BatchStatus, Scan
+from rclpy.signals import SignalHandlerOptions
 
 from .ros_client import SortingClient
 
 
 def main():
     namespace = "sorting_smoke_" + uuid4().hex
-    rclpy.init()
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     client = SortingClient(namespace=namespace)
     proc = None
+    interrupted = False
+
+    def interrupt(signum, frame):
+        raise KeyboardInterrupt
+
+    previous_handlers = {
+        signum: signal.signal(signum, interrupt)
+        for signum in (signal.SIGINT, signal.SIGTERM)
+    }
     try:
         proc = subprocess.Popen([
             sys.executable, "-m", "dofbot_sorting.ros_substitute",
@@ -34,25 +44,46 @@ def main():
             raise RuntimeError("no-motion smoke unexpectedly created a batch")
         print(json.dumps({"command_id": status.command_id, "state": status.state,
                           "scan_id": scan.scan_id, "devices": "substitutes"}))
+    except KeyboardInterrupt:
+        # Treat an external stop as handled after the child is reaped below.
+        interrupted = True
+    except Exception:
+        # A signal can invalidate the context before rclpy raises KeyboardInterrupt.
+        # Preserve ordinary failures while allowing that interrupted cleanup path.
+        if rclpy.ok():
+            raise
+        interrupted = True
     finally:
+        for signum in previous_handlers:
+            signal.signal(signum, signal.SIG_IGN)
         try:
-            if proc is not None:
-                if proc.poll() is None:
-                    os.killpg(proc.pid, signal.SIGINT)
-                    try:
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                        proc.wait()
-                        raise RuntimeError("substitute failed to shut down within five seconds")
-                if proc.returncode:
-                    raise RuntimeError(f"substitute exited with code {proc.returncode}")
-        finally:
             try:
-                client.close()
+                if proc is not None:
+                    if proc.poll() is None:
+                        os.killpg(proc.pid, signal.SIGINT)
+                        try:
+                            proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                            proc.wait()
+                            raise RuntimeError(
+                                "substitute failed to shut down within five seconds"
+                            )
+                    if proc.returncode and not interrupted:
+                        raise RuntimeError(f"substitute exited with code {proc.returncode}")
             finally:
-                rclpy.try_shutdown()
-    print("PASS: installed ROS Service/Action no-motion startup and clean shutdown")
+                try:
+                    client.close()
+                except Exception:
+                    if rclpy.ok():
+                        raise
+                finally:
+                    rclpy.try_shutdown()
+        finally:
+            for signum, handler in previous_handlers.items():
+                signal.signal(signum, handler)
+    if not interrupted:
+        print("PASS: installed ROS Service/Action no-motion startup and clean shutdown")
 
 
 if __name__ == "__main__":
