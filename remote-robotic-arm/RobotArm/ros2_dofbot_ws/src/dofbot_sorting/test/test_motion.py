@@ -1,0 +1,255 @@
+import math
+import unittest
+
+from dofbot_sorting.contracts import MotionCommand, MotionState, PointMm
+from dofbot_sorting.arm_device import ArmLibActuator
+from dofbot_sorting.motion import (
+    KinematicsSolution,
+    MotionConfig,
+    MotionExecutor,
+)
+
+
+class FakeKinematics:
+    def __init__(self, result=None, error=None):
+        self.result = result or KinematicsSolution(True, (90.0,) * 5)
+        self.error = error
+        self.requests = []
+
+    def solve(self, point_m, *, orientation_rpy_rad, current_joints_deg):
+        self.requests.append((point_m, orientation_rpy_rad, current_joints_deg))
+        if self.error:
+            raise self.error
+        return self.result
+
+
+class FakeActuator:
+    def __init__(self, fail_on_move=None, readback=None):
+        self.fail_on_move = fail_on_move
+        self.readback = tuple(readback or (90.0,) * 5)
+        self.moves = []
+        self.gripper = []
+        self.reads = 0
+
+    def move_joints(self, joints_deg):
+        if self.fail_on_move == len(self.moves) + 1:
+            raise ConnectionError("servo link lost")
+        self.moves.append(tuple(joints_deg))
+
+    def set_gripper(self, angle_deg):
+        self.gripper.append(float(angle_deg))
+
+    def read_joints(self):
+        self.reads += 1
+        return self.readback
+
+
+class FakeArm:
+    def __init__(self):
+        self.writes = []
+
+    def Arm_serial_servo_read(self, index):
+        return 90.0 if index < 6 else 20.0
+
+    def Arm_serial_servo_write6_array(self, values, duration):
+        self.writes.append((list(values), duration))
+
+
+def config():
+    return MotionConfig(
+        observation_joints_deg=(90.0,) * 5,
+        bin_points_mm={"harmful": PointMm(200.0, 100.0, 30.0)},
+        approach_height_mm=40.0,
+        lift_height_mm=50.0,
+        transfer_height_mm=30.0,
+        joint_limits_deg=((0.0, 180.0),) * 5,
+        observation_tolerance_deg=1.0,
+        gripper_open_deg=20.0,
+        gripper_closed_deg=130.0,
+        orientation_rpy_rad=(math.pi, 0.0, 0.0),
+    )
+
+
+class MotionExecutorTests(unittest.TestCase):
+    def test_arm_lib_adapter_keeps_gripper_at_the_boundary(self):
+        arm = FakeArm()
+        actuator = ArmLibActuator(arm=arm, move_duration_ms=700)
+
+        actuator.move_joints((91.0, 92.0, 93.0, 94.0, 95.0))
+        actuator.set_gripper(130.0)
+
+        self.assertEqual(arm.writes, [
+            ([91.0, 92.0, 93.0, 94.0, 95.0, 20.0], 700),
+            ([91.0, 92.0, 93.0, 94.0, 95.0, 130.0], 700),
+        ])
+
+    def test_sort_runs_known_coordinate_sequence_and_converts_mm_to_m(self):
+        kinematics = FakeKinematics()
+        actuator = FakeActuator()
+        phases = []
+        executor = MotionExecutor(kinematics, actuator, config())
+
+        status = executor.execute(
+            MotionCommand("sort-1", "sort", PointMm(10.0, 20.0, 30.0), "harmful"),
+            feedback=phases.append,
+        )
+
+        self.assertEqual(status.state, MotionState.COMPLETED.value)
+        self.assertEqual(status.phase, "returning_to_observe")
+        self.assertEqual(
+            [status.phase for status in phases
+             if status.state == MotionState.RUNNING.value and status.phase],
+            ["approaching", "gripping", "lifting", "transferring", "releasing",
+             "returning_to_observe"],
+        )
+        self.assertEqual(kinematics.requests[0][0], (0.01, 0.02, 0.07))
+        self.assertEqual(kinematics.requests[3][0], (0.2, 0.1, 0.06))
+        self.assertEqual(kinematics.requests[0][1], (math.pi, 0.0, 0.0))
+        self.assertEqual(actuator.gripper, [20.0, 130.0, 20.0])
+        self.assertEqual(len(actuator.moves), 6)
+
+    def test_observe_moves_and_requires_pose_readback(self):
+        actuator = FakeActuator()
+        executor = MotionExecutor(FakeKinematics(), actuator, config())
+
+        status = executor.execute(MotionCommand("observe-1", "observe"))
+
+        self.assertEqual(status.state, MotionState.COMPLETED.value)
+        self.assertEqual(status.phase, "returning_to_observe")
+        self.assertEqual(actuator.moves, [(90.0,) * 5])
+        self.assertEqual(actuator.reads, 1)
+
+    def test_invalid_solution_does_not_drive_the_actuator(self):
+        actuator = FakeActuator()
+        kinematics = FakeKinematics(KinematicsSolution(False, (), "unreachable"))
+        executor = MotionExecutor(kinematics, actuator, config())
+
+        status = executor.execute(
+            MotionCommand("bad-ik", "sort", PointMm(10.0, 20.0, 30.0), "harmful")
+        )
+
+        self.assertEqual(status.state, MotionState.FAILED.value)
+        self.assertEqual(status.error_code, "kinematics_failed")
+        self.assertIn("unreachable", status.reason)
+        self.assertEqual(actuator.moves, [])
+
+    def test_failed_solution_without_a_reason_is_rejected(self):
+        actuator = FakeActuator()
+        executor = MotionExecutor(
+            FakeKinematics(KinematicsSolution(False, (), "")), actuator, config()
+        )
+
+        status = executor.execute(
+            MotionCommand("missing-reason", "sort", PointMm(10.0, 20.0, 30.0), "harmful")
+        )
+
+        self.assertEqual(status.state, MotionState.FAILED.value)
+        self.assertEqual(status.error_code, "invalid_kinematics_result")
+        self.assertEqual(actuator.moves, [])
+
+    def test_out_of_range_readback_blocks_kinematics_and_latches_review(self):
+        actuator = FakeActuator(readback=(181.0,) + (90.0,) * 4)
+        kinematics = FakeKinematics()
+        executor = MotionExecutor(kinematics, actuator, config())
+
+        status = executor.execute(
+            MotionCommand("bad-readback", "sort", PointMm(10.0, 20.0, 30.0), "harmful")
+        )
+
+        self.assertEqual(status.error_code, "joint_limit")
+        self.assertEqual(kinematics.requests, [])
+        later = executor.execute(MotionCommand("after-bad-readback", "observe"))
+        self.assertEqual(later.error_code, "stop_requested")
+        self.assertEqual(actuator.moves, [])
+
+    def test_invalid_joint_solution_does_not_drive_the_actuator(self):
+        actuator = FakeActuator()
+        kinematics = FakeKinematics(KinematicsSolution(True, (90.0, 91.0), ""))
+        executor = MotionExecutor(kinematics, actuator, config())
+
+        status = executor.execute(
+            MotionCommand("bad-joints", "sort", PointMm(10.0, 20.0, 30.0), "harmful")
+        )
+
+        self.assertEqual(status.state, MotionState.FAILED.value)
+        self.assertEqual(status.error_code, "invalid_kinematics_result")
+        self.assertEqual(actuator.moves, [])
+
+    def test_nonfinite_or_out_of_range_solution_does_not_drive(self):
+        for result, error_code in (
+            (KinematicsSolution(True, (math.nan,) * 5), "invalid_kinematics_result"),
+            (KinematicsSolution(True, (181.0,) * 5), "joint_limit"),
+        ):
+            with self.subTest(error_code=error_code):
+                actuator = FakeActuator()
+                executor = MotionExecutor(FakeKinematics(result), actuator, config())
+                status = executor.execute(
+                    MotionCommand(
+                        f"bad-{error_code}", "sort", PointMm(10.0, 20.0, 30.0), "harmful"
+                    )
+                )
+                self.assertEqual(status.state, MotionState.FAILED.value)
+                self.assertEqual(status.error_code, error_code)
+                self.assertEqual(actuator.moves, [])
+
+    def test_device_failure_is_unknown_and_is_not_retried(self):
+        actuator = FakeActuator(fail_on_move=2)
+        executor = MotionExecutor(FakeKinematics(), actuator, config())
+        command = MotionCommand("device-failure", "sort", PointMm(10.0, 20.0, 30.0), "harmful")
+
+        status = executor.execute(command)
+
+        self.assertEqual(status.state, MotionState.UNKNOWN.value)
+        self.assertEqual(status.error_code, "device_communication")
+        self.assertEqual(len(actuator.moves), 1)
+        duplicate = executor.execute(command)
+        self.assertEqual(duplicate.state, MotionState.UNKNOWN.value)
+        self.assertEqual(duplicate.error_code, "duplicate_command_id")
+        self.assertEqual(len(actuator.moves), 1)
+        later = executor.execute(MotionCommand("after-device-failure", "observe"))
+        self.assertEqual(later.error_code, "stop_requested")
+        self.assertEqual(len(actuator.moves), 1)
+
+    def test_kinematics_timeout_is_unknown_without_retry(self):
+        actuator = FakeActuator()
+        executor = MotionExecutor(
+            FakeKinematics(error=TimeoutError("kinematics timeout")), actuator, config()
+        )
+
+        status = executor.execute(
+            MotionCommand("ik-timeout", "sort", PointMm(10.0, 20.0, 30.0), "harmful")
+        )
+
+        self.assertEqual(status.state, MotionState.UNKNOWN.value)
+        self.assertEqual(status.error_code, "kinematics_timeout")
+        self.assertEqual(actuator.moves, [])
+
+    def test_stop_gate_rejects_a_new_command_without_driving(self):
+        actuator = FakeActuator()
+        executor = MotionExecutor(FakeKinematics(), actuator, config())
+        executor.request_stop()
+
+        status = executor.execute(
+            MotionCommand("after-stop", "observe"),
+        )
+
+        self.assertEqual(status.state, MotionState.FAILED.value)
+        self.assertEqual(status.error_code, "stop_requested")
+        self.assertEqual(actuator.moves, [])
+
+    def test_duplicate_command_id_is_rejected_before_second_execution(self):
+        actuator = FakeActuator()
+        executor = MotionExecutor(FakeKinematics(), actuator, config())
+        command = MotionCommand("same", "observe")
+
+        first = executor.execute(command)
+        duplicate = executor.execute(command)
+
+        self.assertEqual(first.state, MotionState.COMPLETED.value)
+        self.assertEqual(duplicate.state, MotionState.FAILED.value)
+        self.assertEqual(duplicate.error_code, "duplicate_command_id")
+        self.assertEqual(len(actuator.moves), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
