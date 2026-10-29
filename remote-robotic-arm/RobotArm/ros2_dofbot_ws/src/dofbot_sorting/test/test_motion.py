@@ -1,6 +1,7 @@
 import math
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from dofbot_sorting.contracts import (
     MotionCommand,
@@ -230,6 +231,32 @@ class MotionExecutorTests(unittest.TestCase):
         later = executor.execute(MotionCommand("after-device-failure", "observe"))
         self.assertEqual(later.error_code, "stop_requested")
         self.assertEqual(len(actuator.moves), 1)
+
+    def test_device_errors_preserve_their_boundary_and_block_later_motion(self):
+        for operation, action, error_code in (
+            ("move_joints", "observe", "device_communication"),
+            ("set_gripper", "sort", "device_communication"),
+            ("read_joints", "observe", "device_readback"),
+        ):
+            for error_type in (TimeoutError, ConnectionError, OSError, RuntimeError):
+                with self.subTest(operation=operation, error_type=error_type):
+                    actuator = FakeActuator()
+                    executor = MotionExecutor(FakeKinematics(), actuator, motion_config())
+                    command = MotionCommand("device-error", action)
+                    if action == "sort":
+                        command = MotionCommand(
+                            "device-error", action, PointMm(10.0, 20.0, 30.0), "harmful"
+                        )
+                    with patch.object(
+                        actuator, operation, side_effect=error_type("device unavailable")
+                    ):
+                        status = executor.execute(command)
+                        self.assertEqual(status.state, "unknown")
+                        self.assertEqual(status.error_code, error_code)
+                        self.assertEqual(status.reason, "device unavailable")
+                        later = executor.execute(MotionCommand("after-device-error", "observe"))
+                    self.assertEqual(later.error_code, "stop_requested")
+                    self.assertEqual(executor.execution_count, 1)
 
     def test_kinematics_timeout_is_unknown_without_retry(self):
         actuator = FakeActuator()

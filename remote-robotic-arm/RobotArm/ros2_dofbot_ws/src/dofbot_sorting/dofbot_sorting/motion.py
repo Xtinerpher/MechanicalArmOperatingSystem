@@ -5,6 +5,7 @@ sent.  It deliberately knows nothing about ``Arm_Lib`` or ROS generated types;
 those dependencies are adapted at the boundary by the ROS node.
 """
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import math
 from threading import Lock
@@ -106,6 +107,17 @@ class _MotionUnknown(Exception):
         super().__init__(reason)
         self.code = code
         self.reason = reason
+
+
+@contextmanager
+def _device_errors(error_code: str):
+    try:
+        yield
+    except _MotionUnknown:
+        # Observation also reads joints; preserve that more specific failure.
+        raise
+    except Exception as error:
+        raise _MotionUnknown(error_code, str(error)) from error
 
 
 class MotionExecutor:
@@ -373,17 +385,11 @@ class MotionExecutor:
             )
         except TimeoutError as error:
             raise _MotionUnknown("kinematics_timeout", str(error)) from error
-        except (ConnectionError, OSError) as error:
-            raise _MotionUnknown("kinematics_communication", str(error)) from error
         except Exception as error:
             raise _MotionUnknown("kinematics_communication", str(error)) from error
         joints = self._check_solution(solution)
-        try:
+        with _device_errors("device_communication"):
             self.actuator.move_joints(joints)
-        except (TimeoutError, ConnectionError, OSError) as error:
-            raise _MotionUnknown("device_communication", str(error)) from error
-        except Exception as error:
-            raise _MotionUnknown("device_communication", str(error)) from error
         return joints
 
     def _move_observation(
@@ -394,15 +400,9 @@ class MotionExecutor:
         phase = "returning_to_observe"
         self._phase = phase
         self._emit(feedback, MotionStatus(command_id, MotionState.RUNNING.value, phase=phase))
-        try:
+        with _device_errors("device_communication"):
             self.actuator.move_joints(self.config.observation_joints_deg)
             actual = self._read_joints()
-        except _MotionUnknown:
-            raise
-        except (TimeoutError, ConnectionError, OSError) as error:
-            raise _MotionUnknown("device_communication", str(error)) from error
-        except Exception as error:
-            raise _MotionUnknown("device_communication", str(error)) from error
         self._check_current_joints(actual)
         if any(
             abs(actual[index] - expected) > self.config.observation_tolerance_deg
@@ -414,20 +414,12 @@ class MotionExecutor:
             )
 
     def _set_gripper(self, angle_deg: float) -> None:
-        try:
+        with _device_errors("device_communication"):
             self.actuator.set_gripper(angle_deg)
-        except (TimeoutError, ConnectionError, OSError) as error:
-            raise _MotionUnknown("device_communication", str(error)) from error
-        except Exception as error:
-            raise _MotionUnknown("device_communication", str(error)) from error
 
     def _read_joints(self) -> tuple[float, ...]:
-        try:
+        with _device_errors("device_readback"):
             values = tuple(float(value) for value in self.actuator.read_joints())
-        except (TimeoutError, ConnectionError, OSError) as error:
-            raise _MotionUnknown("device_readback", str(error)) from error
-        except Exception as error:
-            raise _MotionUnknown("device_readback", str(error)) from error
         if len(values) != len(self.config.observation_joints_deg) or not all(
             math.isfinite(value) for value in values
         ):
