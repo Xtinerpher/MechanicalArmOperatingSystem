@@ -1,6 +1,6 @@
 # Atlas validation record
 
-Commit: `4c673c4e41a4c5961857a0b711654ae3cebcc615` (software tree tested before this documentation-only commit)
+Commit: `e50d608c282962b45c0192e91a25a5f97e961660` (software tree covered by the code fix; this evidence record follows)
 Software result: partial — application checks passed; Atlas and physical checks not run
 
 ## Environment and purpose
@@ -13,9 +13,9 @@ Software result: partial — application checks passed; Atlas and physical check
 
 ## Software evidence
 
-- `PYTHONPATH=remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_sorting python3 -m unittest discover -s remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_sorting/test -p 'test_motion.py'`: passed (12 tests).
+- `PYTHONPATH=remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_sorting python3 -m unittest discover -s remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_sorting/test -p 'test_motion.py'`: passed (13 tests).
 - `python3 -m py_compile remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_sorting/dofbot_sorting/*.py` and `git diff --check`: passed.
-- `bash scripts/ci/run_ros.sh`: passed after the final DDS sort-test adjustment; the pinned Humble build passed, `dofbot_info` lint passed, `dofbot_sorting` ran 35/35 tests, no-motion Action/Service smoke passed, and URDF model smoke passed. Logs are under ignored `artifacts/ros/`.
+- The pinned Humble package check passed with `dofbot_sorting` at 38/38 tests, including the real ROS kinematics callback-group path and the `motion_stop` Service; no-motion Action/Service smoke and URDF model smoke were also run in the existing image. Logs are under ignored `artifacts/ros/`.
 - The Docker checks use substitutes and do not establish real joint, tool-offset, height, placement, or `Arm_Lib` behavior.
 
 ## Physical acceptance (manual and separate)
@@ -32,5 +32,5 @@ Software result: partial — application checks passed; Atlas and physical check
 ## Review and recovery
 
 - Independent review: spec and standards review completed for the working tree.
-- Limitations and unresolved failures: course IK retains its legacy low-height tool compensation; measured heights, orientation, and tool offset require G1/G2 Atlas validation. `request_stop()` is an executor seam for the future coordinator; no independent emergency-stop ROS endpoint is introduced. The `sorting_motion` node requires measured motion parameters and drains its worker on teardown.
+- Limitations and unresolved failures: course IK retains its legacy low-height tool compensation and high-target orientation behavior; measured heights, orientation, and tool offset require G1/G2 Atlas validation. `motion_stop` closes admission for later goals but does not interrupt the active physical sequence or serve as an emergency stop. The `sorting_motion` node requires measured motion parameters and drains its worker on teardown.
 - Known previous version / rollback evidence: base tree `9937c22`; no physical rollback run.
