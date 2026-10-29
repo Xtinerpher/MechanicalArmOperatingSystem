@@ -371,13 +371,16 @@ class RosRuntimeTests(unittest.TestCase):
         finally:
             missing.close()
 
-    def test_motion_callback_failure_returns_a_correlated_unknown_result(self):
+    def test_motion_callback_failure_returns_unknown_and_blocks_later_goals(self):
         from rclpy.action import ActionServer
         from rclpy.node import Node
         from dofbot_info.action import Motion
         from dofbot_sorting.ros_client import SortingClient
 
+        executed_ids = []
+
         def fail_execution(goal_handle):
+            executed_ids.append(goal_handle.request.command_id)
             raise RuntimeError("simulated peer failure")
 
         namespace = self.namespace + "_broken"
@@ -391,6 +394,9 @@ class RosRuntimeTests(unittest.TestCase):
             self.assertEqual(result.state, "unknown")
             self.assertEqual(result.error_code, "invalid_result")
             self.assertTrue(result.reason)
+            blocked = client.motion(Motion.Goal(command_id="after-broken-peer", action="observe"))
+            self.assertEqual(blocked.error_code, "review_required")
+            self.assertEqual(executed_ids, ["broken-peer"])
         finally:
             client.close()
             self.executor.remove_node(node)
@@ -414,18 +420,17 @@ class RosRuntimeTests(unittest.TestCase):
         ))
         self.assertEqual(valid.state, "completed")
 
-    def test_failed_unknown_and_duplicate_ids_are_visible_over_dds(self):
+    def test_failed_and_duplicate_ids_are_visible_over_dds(self):
         from dofbot_info.action import Motion
 
-        for command_id, expected in [("failed", "failed"), ("unknown", "unknown")]:
-            result = self.client.motion(Motion.Goal(command_id=command_id, action="observe"))
-            self.assertEqual(result.state, expected)
-            self.assertTrue(result.reason)
-            duplicate = self.client.motion(Motion.Goal(command_id=command_id, action="observe"))
-            self.assertEqual(duplicate.command_id, command_id)
-            self.assertEqual(duplicate.error_code, "duplicate_command_id")
-            self.assertTrue(duplicate.reason)
-            self.assertEqual(duplicate.state, expected)
+        result = self.client.motion(Motion.Goal(command_id="failed", action="observe"))
+        self.assertEqual(result.state, "failed")
+        self.assertTrue(result.reason)
+        duplicate = self.client.motion(Motion.Goal(command_id="failed", action="observe"))
+        self.assertEqual(duplicate.command_id, "failed")
+        self.assertEqual(duplicate.error_code, "duplicate_command_id")
+        self.assertTrue(duplicate.reason)
+        self.assertEqual(duplicate.state, "failed")
 
     def test_timeout_keeps_unknown_and_allows_status_calls_during_execution(self):
         from dofbot_info.action import Motion
@@ -442,9 +447,26 @@ class RosRuntimeTests(unittest.TestCase):
         self.assertEqual(result.error_code, "timeout")
         self.client.status(BatchStatus.Request(), timeout_sec=0.05)
         duplicate = self.client.motion(Motion.Goal(command_id="timed-out", action="observe"))
-        self.assertEqual(duplicate.error_code, "duplicate_command_id")
+        self.assertEqual(duplicate.error_code, "review_required")
 
-    def test_result_timeout_reconnects_for_next_goal_without_replaying_old_goal(self):
+    def test_unknown_result_blocks_later_goals_without_submission(self):
+        from dofbot_info.action import Motion
+        from dofbot_info.srv import BatchStatus
+
+        result = self.client.motion(Motion.Goal(command_id="unknown", action="observe"))
+
+        self.assertEqual(result.state, "unknown")
+        self.assertEqual(result.error_code, "substitute_unknown")
+        for command_id in ("after-unknown", "unknown"):
+            blocked = self.client.motion(Motion.Goal(command_id=command_id, action="observe"))
+            self.assertEqual(blocked.command_id, command_id)
+            self.assertEqual(blocked.state, "failed")
+            self.assertEqual(blocked.error_code, "review_required")
+            self.assertTrue(blocked.reason)
+        self.client.status(BatchStatus.Request())
+        self.assertEqual(self.server.motion_executor.execution_count, 1)
+
+    def test_result_timeout_blocks_new_goals_and_replay_without_submission(self):
         from dofbot_info.action import Motion
 
         self.assertTrue(self.client.motion_client.wait_for_server(timeout_sec=1.0))
@@ -461,17 +483,20 @@ class RosRuntimeTests(unittest.TestCase):
             Motion.Goal(command_id="after-timeout", action="observe"), timeout_sec=1.0,
         )
         self.assertEqual(next_result.command_id, "after-timeout")
-        self.assertEqual(next_result.state, "completed")
-        self.assertEqual(self.server.motion_executor.execution_count, 2)
+        self.assertEqual(next_result.state, "failed")
+        self.assertEqual(next_result.error_code, "review_required")
+        self.assertTrue(next_result.reason)
+        self.assertEqual(self.server.motion_executor.execution_count, 1)
 
         duplicate = self.client.motion(
             Motion.Goal(command_id="timed-out", action="observe"), timeout_sec=1.0,
         )
         self.assertEqual(duplicate.command_id, "timed-out")
-        self.assertEqual(duplicate.error_code, "duplicate_command_id")
+        self.assertEqual(duplicate.error_code, "review_required")
         self.assertTrue(duplicate.reason)
+        self.assertEqual(self.server.motion_executor.execution_count, 1)
 
-    def test_acceptance_timeout_reconnects_for_next_goal_without_replay(self):
+    def test_acceptance_timeout_stays_blocked_after_late_completion(self):
         from rclpy.action import ActionServer, GoalResponse
         from rclpy.node import Node
         from dofbot_info.action import Motion
@@ -525,9 +550,15 @@ class RosRuntimeTests(unittest.TestCase):
                 timeout_sec=2.0,
             )
             self.assertEqual(next_result.command_id, "after-accept-timeout")
-            self.assertEqual(next_result.state, "completed")
-            self.assertEqual(accepted_ids, ["accept-timeout", "after-accept-timeout"])
-            self.assertEqual(executed_ids, ["accept-timeout", "after-accept-timeout"])
+            self.assertEqual(next_result.state, "failed")
+            self.assertEqual(next_result.error_code, "review_required")
+            self.assertTrue(next_result.reason)
+            duplicate = client.motion(
+                Motion.Goal(command_id="accept-timeout", action="observe"),
+            )
+            self.assertEqual(duplicate.error_code, "review_required")
+            self.assertEqual(accepted_ids, ["accept-timeout"])
+            self.assertEqual(executed_ids, ["accept-timeout"])
         finally:
             client.close()
             self.executor.remove_node(node)

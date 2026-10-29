@@ -58,9 +58,15 @@ whose result is late raises `RequestTimeout`. Neither causes automatic replay.
 The motion client returns typed `failed/service_unavailable` or `unknown/timeout`
 statuses. Invalid terminal responses, including uncorrelated or empty results
 after a peer callback fails, become `unknown/invalid_result` with the requested
-command id. A timeout releases the local ActionClient and the next call discovers
-the server again; it does not cancel or replay the remote goal. Action cancellation
-is rejected: it is not a physical emergency stop.
+command id. A motion timeout, unknown result or invalid terminal response locks
+motion admission for that client. Later motion calls, including retries with the
+same id, return `failed/review_required` without sending a goal. A timeout also
+releases pending ActionClient requests; this cleanup does not reopen admission,
+cancel the remote goal or replay it. Status and control calls remain available.
+The latch has no automatic reset. Callers must retain the unresolved result for
+human review across client or process replacement; creating another client does
+not establish the device state. Persistent batch recovery belongs to Issue #9.
+Action cancellation is rejected: it is not a physical emergency stop.
 
 `SubstituteSortingNode` accepts configured motion outcomes, per-id service/action
 delays and initial review batches. ROS timers provide delays while callbacks can
