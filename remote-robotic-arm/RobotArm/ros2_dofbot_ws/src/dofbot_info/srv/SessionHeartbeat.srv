@@ -1,0 +1,6 @@
+# Only a real browser heartbeat may cause this request. The Web server must not renew it.
+string batch_id
+string session_id
+---
+bool accepted
+string reason

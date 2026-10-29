@@ -1,0 +1,10 @@
+# Query by id; empty batch_id selects the latest substitute/current batch.
+string batch_id
+---
+bool found
+string batch_id
+string[] expected_colors
+string state
+string reason
+string review_note
+string updated_at

@@ -1,0 +1,11 @@
+# action is start, stop, or close_review after a human review.
+string action
+string[] expected_colors
+string batch_id
+string session_id
+string review_note
+---
+bool accepted
+string batch_id
+string state
+string reason

@@ -13,9 +13,10 @@ finish() {
   exit "$code"
 }
 trap finish EXIT
-colcon build --packages-select dofbot_info --event-handlers console_direct+ 2>&1 | tee /artifacts/build.log
+colcon build --packages-select dofbot_info dofbot_sorting --event-handlers console_direct+ 2>&1 | tee /artifacts/build.log
 source install/setup.bash
-colcon test --packages-select dofbot_info --event-handlers console_direct+ 2>&1 | tee /artifacts/test.log
+colcon test --packages-select dofbot_info dofbot_sorting --event-handlers console_direct+ 2>&1 | tee /artifacts/test.log
+ros2 run dofbot_sorting sorting_smoke 2>&1 | tee /artifacts/app-smoke.log
 # Register only the model resources, not the legacy native-library executable.
 mkdir -p /model/share/ament_index/resource_index/packages
 touch /model/share/ament_index/resource_index/packages/dofbot_moveit

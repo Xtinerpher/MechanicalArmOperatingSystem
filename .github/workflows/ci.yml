@@ -49,7 +49,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Build interface and check model display
+      - name: Build interfaces and app; check model display
         run: bash scripts/ci/run_ros.sh
       - name: Save ROS evidence
         if: always()
@@ -79,4 +79,4 @@ jobs:
             false) test "$ROS" = skipped ;;
             *) exit 1 ;;
           esac
-          echo "Fast: $FAST; ROS: $ROS. Atlas and physical acceptance remain manual." >> "$GITHUB_STEP_SUMMARY"
+          echo "Fast: $FAST; ROS interface/app checks: $ROS. Atlas and physical acceptance remain manual." >> "$GITHUB_STEP_SUMMARY"
