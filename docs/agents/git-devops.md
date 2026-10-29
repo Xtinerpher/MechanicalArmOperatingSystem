@@ -51,15 +51,19 @@ The CI container and Atlas must share the ROS distribution, dependency manifest,
 
 Save complete build, test, lint, and simulation logs for failed jobs; save `colcon test-result` for every ROS job. Keep successful summaries and artifacts for about 30 days. Do not commit generated `build/`, `install/`, or `log/` output.
 
-### Required application checks, not implemented yet
+### Application checks and remaining validation
 
 The minimum demo spec includes application CI and Atlas candidate validation in G1–G4.
-Extend Docker checks to explicitly build/test `dofbot_info` and the new `dofbot_sorting`
-application package, preserving the legacy-library exclusion. Use fake ROS services and
-device adapters for batch, vision pre/postprocessing, and Web behavior. Ordinary CI does
-not download model weights or run `.om` inference. Atlas validates real inference and
-explicitly builds/tests both `dofbot_sorting` and `dofbot_moveit` with their dependencies;
-selecting only `dofbot_moveit` does not include the sibling application.
+Issue #6 now makes the Docker ROS job explicitly build/test `dofbot_info` and the
+`dofbot_sorting` application package, run its no-motion ROS Service/Action smoke, and
+preserve the legacy-library exclusion. These checks use fake ROS contracts and do not
+prove real batch coordination, Web behavior, inference, or device execution.
+
+Remaining work uses fake services and device adapters for the batch, vision
+pre/postprocessing, and Web paths. Ordinary CI does not download model weights or run
+`.om` inference. Atlas validates real inference and explicitly builds/tests both
+`dofbot_sorting` and `dofbot_moveit` with their dependencies; selecting only
+`dofbot_moveit` does not include the sibling application.
 
 Vue sources and `package-lock.json` live under the application package's `web/` directory.
 Use Node 22 LTS, a pinned Node/npm toolchain, and `npm ci` for local, Docker, and hosted
@@ -83,6 +87,15 @@ versions and digests. Demonstrate that candidate; never substitute a course over
 another frontend build after validation. Archive accepted assets and evidence before CI
 retention expires. Candidate integrity is required even though release/rollback is deferred.
 
+### Review and evidence hygiene
+
+For a multi-commit ticket, plan logical boundaries before the first commit and keep each
+commit independently understandable and verifiable. Code review records the fixed base
+SHA and exact tree under review; a history-only rewrite can reuse the behavioral review
+when that tree is unchanged, but must recheck commit boundaries and intermediate tests.
+Keep the feature HEAD, the PR merge-test SHA, and the squash merge SHA distinct in Issues,
+PRs, and evidence. A passing check applies to the exact checkout SHA shown by its run.
+
 ## Future Software CD
 
 Formal packaging, Release publication, installation switching, and two-version rollback are a milestone after the first demo, not G1–G5 completion requirements. The first release path, once rehearsed and enabled, is manual: approve a source-plus-frontend release, publish its reviewed draft, download its assets on Atlas and run `scripts/deploy.sh`. The future path is a GitHub-hosted Runner calling that script over SSH after approval in the protected `atlas-software` Environment. If network access is unavailable, retain the manual path. Do not use an Atlas pull agent or an unattended hardware Runner.
@@ -101,12 +114,14 @@ Use CALMS as a checklist: shared ownership and review (**Culture**), GitHub Acti
 
 ## Implementation Order
 
-Review policy and implementation separately. Source boundaries and fast CI are merged.
+Review policy and implementation separately. Source boundaries, fast CI, and the #6
+interface/substitute checks are merged.
 Pin the actual image and rehearse ROS checks on GitHub before enabling `ROS_CI_ENABLED`;
 configure local Docker after the hosted workflow succeeds. The owner applies protection
 and automatic remote branch deletion. Validate Atlas dependencies and rehearse two versions
-plus rollback before enabling release, after the first-demo milestone. Implement application,
-Web and candidate checks with G1–G4. Course development can use its existing symlink
+plus rollback before enabling release, after the first-demo milestone. Implement the
+remaining Web, Atlas candidate, and application integration checks with G1–G4. Course
+development can use its existing symlink
 workspace; formal demonstrations and F1–F4 acceptance use the validated candidate, while
 formal releases use the validated version directory.
 Add protected SSH CD only after a separate review.
