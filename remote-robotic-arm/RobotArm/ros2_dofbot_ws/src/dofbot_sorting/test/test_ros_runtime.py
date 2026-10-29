@@ -62,6 +62,119 @@ class RosRuntimeTests(unittest.TestCase):
         self.assertEqual([item.state for item in feedback], ["accepted", "running"])
         self.assertTrue(all(item.command_id == "observe-ros" for item in feedback))
 
+    def test_motion_action_node_runs_executor_on_a_worker_without_asyncio(self):
+        from dofbot_sorting.motion import MotionConfig, PointMm
+        from dofbot_sorting.ros_motion import MotionActionNode
+        from dofbot_info.action import Motion
+
+        class FakeActuator:
+            def move_joints(self, joints):
+                self.joints = tuple(joints)
+
+            def set_gripper(self, angle):
+                self.gripper = angle
+
+            def read_joints(self):
+                return (90.0,) * 5
+
+        config = MotionConfig(
+            observation_joints_deg=(90.0,) * 5,
+            bin_points_mm={"harmful": PointMm(1.0, 1.0, 1.0)},
+            approach_height_mm=1.0,
+            lift_height_mm=1.0,
+            transfer_height_mm=1.0,
+            joint_limits_deg=((0.0, 180.0),) * 5,
+            observation_tolerance_deg=1.0,
+            gripper_open_deg=20.0,
+            gripper_closed_deg=130.0,
+            orientation_rpy_rad=(0.0, 0.0, 0.0),
+        )
+        namespace = self.namespace + "_executor"
+        node = MotionActionNode(
+            context=self.context, namespace=namespace,
+            kinematics=object(), actuator=FakeActuator(), config=config,
+        )
+        self.executor.add_node(node)
+        client = self.client.__class__(context=self.context, namespace=namespace)
+        try:
+            result = client.motion(Motion.Goal(command_id="executor-observe", action="observe"))
+            self.assertEqual(result.command_id, "executor-observe")
+            self.assertEqual(result.state, "completed")
+        finally:
+            client.close()
+            self.executor.remove_node(node)
+            node.destroy_node()
+
+    def test_motion_action_node_executes_sort_sequence_over_dds(self):
+        from dofbot_sorting.motion import KinematicsSolution, MotionConfig, PointMm
+        from dofbot_sorting.ros_motion import MotionActionNode
+        from dofbot_info.action import Motion
+        from dofbot_info.msg import PointMm as RosPointMm
+
+        class FakeKinematics:
+            def solve(self, point_m, *, orientation_rpy_rad, current_joints_deg):
+                return KinematicsSolution(True, (90.0,) * 5)
+
+        class FakeActuator:
+            def __init__(self):
+                self.moves = []
+                self.gripper = []
+
+            def move_joints(self, joints):
+                self.moves.append(tuple(joints))
+
+            def set_gripper(self, angle):
+                self.gripper.append(float(angle))
+
+            def read_joints(self):
+                return (90.0,) * 5
+
+        config = MotionConfig(
+            observation_joints_deg=(90.0,) * 5,
+            bin_points_mm={"harmful": PointMm(100.0, 100.0, 30.0)},
+            approach_height_mm=40.0,
+            lift_height_mm=50.0,
+            transfer_height_mm=30.0,
+            joint_limits_deg=((0.0, 180.0),) * 5,
+            observation_tolerance_deg=1.0,
+            gripper_open_deg=20.0,
+            gripper_closed_deg=130.0,
+            orientation_rpy_rad=(0.0, 0.0, 0.0),
+        )
+        namespace = self.namespace + "_sort_executor"
+        actuator = FakeActuator()
+        node = MotionActionNode(
+            context=self.context, namespace=namespace,
+            kinematics=FakeKinematics(), actuator=actuator, config=config,
+        )
+        self.executor.add_node(node)
+        client = self.client.__class__(context=self.context, namespace=namespace)
+        feedback = []
+        try:
+            result = client.motion(
+                Motion.Goal(
+                    command_id="executor-sort",
+                    action="sort",
+                    pick_mm=[RosPointMm(x=10.0, y=20.0, z=30.0)],
+                    bin_id="harmful",
+                ),
+                feedback_callback=lambda message: feedback.append(message.feedback),
+            )
+            self.assertEqual(result.state, "completed")
+            phases = [item.phase for item in feedback
+                      if item.state == "running" and item.phase]
+            self.assertEqual(
+                phases[:5],
+                ["approaching", "gripping", "lifting", "transferring", "releasing"],
+            )
+            self.assertIn("returning_to_observe", phases)
+            self.assertEqual(len(actuator.moves), 6)
+            self.assertEqual(actuator.gripper, [20.0, 130.0, 20.0])
+        finally:
+            client.close()
+            self.executor.remove_node(node)
+            node.destroy_node()
+
     def test_scan_and_kinematics_services_return_generated_contracts(self):
         from dofbot_info.srv import Kinemarics, Scan
 

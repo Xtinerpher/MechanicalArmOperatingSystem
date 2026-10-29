@@ -13,7 +13,7 @@ setup(
     ],
     install_requires=["setuptools"],
     zip_safe=True,
-    description="No-motion sorting application boundary and substitute runtime.",
+    description="Known-coordinate sorting motion executor and ROS substitutes.",
     license="TODO",
     tests_require=["pytest"],
     entry_points={
@@ -21,6 +21,7 @@ setup(
             "dofbot_sorting = dofbot_sorting.main:main",
             "sorting_substitute = dofbot_sorting.ros_substitute:main",
             "sorting_smoke = dofbot_sorting.ros_smoke:main",
+            "sorting_motion = dofbot_sorting.ros_motion:main",
         ],
     },
 )

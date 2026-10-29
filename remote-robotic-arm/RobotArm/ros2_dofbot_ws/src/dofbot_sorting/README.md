@@ -1,8 +1,9 @@
 # Sorting application contracts and substitutes
 
-`dofbot_sorting` supplies the no-motion ROS contract harness for Issue #6. It
-uses generated `dofbot_info` types so application clients can be checked before
-camera, inference, kinematics and actuator implementations are available.
+`dofbot_sorting` supplies the ROS contract harness and known-coordinate motion
+executor for Issue #7. The pure executor validates every kinematics response
+before crossing the injected actuator boundary; the Atlas process loads
+`Arm_Lib` only through the explicit `sorting_motion` entrypoint.
 
 ```bash
 # From a workspace built with Humble and sourced install/setup.bash:
@@ -14,6 +15,29 @@ ros2 action send_goal /sorting/motion dofbot_info/action/Motion \
 ros2 service call /sorting/scan dofbot_info/srv/Scan \
   '{batch_id: batch-1, scan_id: scan-1}'
 ```
+
+The no-motion substitute remains safe for CI. On Atlas, provide measured
+parameters for the observation pose, bin points, heights, joint limits,
+gripper angles and orientation, then run:
+
+```bash
+ros2 run dofbot_sorting sorting_motion --ros-args \
+  --params-file /path/to/measured-motion.yaml
+```
+
+The YAML must supply `observation_joints_deg`, `joint_limits_deg`, each
+`bin_<id>_mm` point, the three measured heights, gripper angles,
+`observation_tolerance_deg`, `orientation_rpy_rad` and `move_duration_ms`. The
+node has no safe hardware defaults. `observe` moves to the configured pose and
+verifies servo readback. `sort` executes approaching,
+gripping, lifting, transferring, releasing and returning-to-observe. A
+kinematics timeout, device communication error or invalid readback is reported
+as `unknown` when execution state cannot be established, and is never retried.
+The motion node defaults to the root `/kinematics` service exposed by
+`dofbot_moveit`; set `kinematics_service:=/sorting/kinematics` when using the
+substitute endpoint. The course service retains its legacy tool-offset
+compensation for targets below 0.2 m, so those heights and orientations require
+G1/G2 measurement before physical use.
 
 From the repository root, run `bash scripts/ci/run_ros.sh` for the pinned Humble
 Docker build, package tests and installed process smoke. It builds only
@@ -81,6 +105,6 @@ ISO 8601 strings. The id and reason rules are defined in the main Spec.
 All nodes using the extended `Kinemarics` service must rebuild together. Its new
 `joints` array has five pose joints in servo degrees; gripper control is separate.
 The default `success=false` prevents old servers from claiming a checked solution.
-The real course server will populate `success/reason/joints` in Issue #7; this
-ticket changes the interface and substitute only. The application calls the course
-service via ROS and has no dependency on its native library.
+The course server populates `success/reason/joints` and retains the historical
+`trial_service` alias. The application calls the checked `kinematics` service
+via ROS and has no dependency on the native library.

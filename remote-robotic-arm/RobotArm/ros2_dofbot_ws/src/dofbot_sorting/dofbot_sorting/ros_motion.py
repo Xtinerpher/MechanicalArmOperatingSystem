@@ -1,0 +1,198 @@
+"""ROS 2 Action boundary for the known-coordinate motion executor."""
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+
+from dofbot_info.action import Motion
+from dofbot_info.srv import Kinemarics
+import rclpy
+from rclpy.action import ActionServer, CancelResponse, GoalResponse
+from rclpy.node import Node
+from rclpy.task import Future
+
+from .arm_device import ArmLibActuator
+from .contracts import MotionCommand, PointMm
+from .motion import KinematicsSolution, MotionConfig, MotionExecutor
+
+
+class RosKinematicsClient:
+    """Call the course kinematics service without blocking a ROS callback."""
+
+    def __init__(self, node: Node, *, service_name: str = "kinematics", timeout_sec: float = 5.0):
+        self.node = node
+        self.client = node.create_client(Kinemarics, service_name)
+        self.timeout_sec = timeout_sec
+
+    def solve(
+        self,
+        point_m: tuple[float, float, float],
+        *,
+        orientation_rpy_rad: tuple[float, float, float],
+        current_joints_deg: tuple[float, ...],
+    ) -> KinematicsSolution:
+        if not self.client.wait_for_service(timeout_sec=self.timeout_sec):
+            raise ConnectionError("kinematics service is unavailable")
+        request = Kinemarics.Request(
+            tar_x=point_m[0], tar_y=point_m[1], tar_z=point_m[2],
+            roll=orientation_rpy_rad[0], pitch=orientation_rpy_rad[1], yaw=orientation_rpy_rad[2],
+            cur_joint1=current_joints_deg[0], cur_joint2=current_joints_deg[1],
+            cur_joint3=current_joints_deg[2], cur_joint4=current_joints_deg[3],
+            cur_joint5=current_joints_deg[4], cur_joint6=0.0, kin_name="ik",
+        )
+        future = self.client.call_async(request)
+        completed = Event()
+        future.add_done_callback(lambda _: completed.set())
+        if not completed.wait(timeout=self.timeout_sec):
+            self.client.remove_pending_request(future)
+            raise TimeoutError("kinematics service request timed out")
+        response = future.result()
+        joints = tuple(float(value) for value in response.joints)
+        return KinematicsSolution(bool(response.success), joints, response.reason)
+
+
+class MotionActionNode(Node):
+    """Expose ``MotionExecutor`` through the generated Motion Action."""
+
+    def __init__(
+        self,
+        *,
+        kinematics=None,
+        actuator=None,
+        config: MotionConfig | None = None,
+        context=None,
+        namespace="sorting",
+    ):
+        super().__init__("sorting_motion", context=context, namespace=namespace)
+        if config is None:
+            config = self._config_from_parameters()
+        if kinematics is None:
+            kinematics = RosKinematicsClient(
+                self,
+                service_name=str(
+                    self.declare_parameter("kinematics_service", "/kinematics").value
+                ),
+            )
+        if actuator is None:
+            move_duration = self.declare_parameter("move_duration_ms").value
+            if move_duration is None:
+                raise ValueError(
+                    "move_duration_ms must be supplied by the measured motion configuration"
+                )
+            actuator = ArmLibActuator(
+                move_duration_ms=int(move_duration)
+            )
+        self.motion_executor = MotionExecutor(kinematics, actuator, config)
+        self._worker_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sorting-motion")
+        self.motion_server = ActionServer(
+            self,
+            Motion,
+            "motion",
+            self.execute_motion,
+            goal_callback=self.accept_goal,
+            cancel_callback=lambda _: CancelResponse.REJECT,
+        )
+
+    @staticmethod
+    def accept_goal(request):
+        # Validation and duplicate handling stay in the executor so callers
+        # receive a correlated terminal result instead of a silent rejection.
+        return GoalResponse.ACCEPT
+
+    async def execute_motion(self, goal_handle):
+        request = goal_handle.request
+        point_count = len(request.pick_mm)
+        point = request.pick_mm[0] if point_count == 1 else None
+        action = request.action if point_count <= 1 else "invalid_pick_shape"
+        command = MotionCommand(
+            command_id=request.command_id,
+            action=action,
+            pick_mm=PointMm(point.x, point.y, point.z) if point is not None else None,
+            bin_id=request.bin_id,
+        )
+
+        def publish(status):
+            goal_handle.publish_feedback(Motion.Feedback(**status.as_dict()))
+
+        result_future = Future()
+        worker_future = self._worker_pool.submit(
+            self.motion_executor.execute, command, feedback=publish
+        )
+
+        def finish(worker):
+            try:
+                result_future.set_result(worker.result())
+            except Exception as error:
+                result_future.set_exception(error)
+
+        worker_future.add_done_callback(finish)
+        status = await result_future
+        result = Motion.Result(**status.as_dict())
+        if status.state == "completed":
+            goal_handle.succeed()
+        else:
+            goal_handle.abort()
+        return result
+
+    def request_stop(self) -> None:
+        """Close admission for later goals; the active sequence is untouched."""
+        self.motion_executor.request_stop()
+
+    def destroy_node(self):
+        self.motion_executor.request_stop()
+        self.motion_server.destroy()
+        self._worker_pool.shutdown(wait=True, cancel_futures=True)
+        return super().destroy_node()
+
+    def _config_from_parameters(self) -> MotionConfig:
+        def required(name):
+            value = self.declare_parameter(name).value
+            if value is None:
+                raise ValueError(f"{name} must be supplied by the measured motion configuration")
+            return value
+
+        observation = tuple(required("observation_joints_deg"))
+        limits_flat = tuple(required("joint_limits_deg"))
+        if len(limits_flat) % 2:
+            raise ValueError("joint_limits_deg must contain lower/upper pairs")
+        limits = tuple(
+            (float(limits_flat[index]), float(limits_flat[index + 1]))
+            for index in range(0, len(limits_flat), 2)
+        )
+        def point(name):
+            values = tuple(required(name))
+            if len(values) != 3:
+                raise ValueError(f"{name} must contain x, y and z in millimetres")
+            return PointMm(*(float(value) for value in values))
+
+        return MotionConfig(
+            observation_joints_deg=tuple(float(value) for value in observation),
+            bin_points_mm={
+                name: point(f"bin_{name}_mm")
+                for name in ("harmful", "kitchen", "recyclable", "other")
+            },
+            approach_height_mm=float(required("approach_height_mm")),
+            lift_height_mm=float(required("lift_height_mm")),
+            transfer_height_mm=float(required("transfer_height_mm")),
+            joint_limits_deg=limits,
+            observation_tolerance_deg=float(required("observation_tolerance_deg")),
+            gripper_open_deg=float(required("gripper_open_deg")),
+            gripper_closed_deg=float(required("gripper_closed_deg")),
+            orientation_rpy_rad=tuple(
+                float(value)
+                for value in required("orientation_rpy_rad")
+            ),
+        )
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = MotionActionNode()
+    try:
+        rclpy.spin(node)
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == "__main__":
+    main()

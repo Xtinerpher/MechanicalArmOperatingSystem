@@ -184,10 +184,11 @@ class SubstituteSortingNode(Node):
 
     async def execute_motion(self, goal_handle):
         request = goal_handle.request
-        pick = request.pick_mm[0] if request.pick_mm else None
+        point_count = len(request.pick_mm)
+        pick = request.pick_mm[0] if point_count == 1 else None
         command = MotionCommand(
             command_id=request.command_id,
-            action=request.action,
+            action=request.action if point_count <= 1 else "invalid_pick_shape",
             pick_mm=PointMm(pick.x, pick.y, pick.z) if pick is not None else None,
             bin_id=request.bin_id,
         )
