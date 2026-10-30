@@ -10,7 +10,8 @@
 #include "dofbot_info/srv/kinemarics.hpp"
 #include "dofbot_kinemarics.h"
 
-namespace {
+namespace
+{
 
 using Kinemarics = dofbot_info::srv::Kinemarics;
 constexpr double kRadiansToDegrees = 180.0 / M_PI;
@@ -19,7 +20,7 @@ const std::string kUrdfFile =
   ament_index_cpp::get_package_share_directory("dofbot_moveit") + "/urdf/dofbot.urdf";
 Dofbot dofbot;
 
-bool all_finite(const std::vector<double> &values)
+bool all_finite(const std::vector<double> & values)
 {
   for (const double value : values) {
     if (!std::isfinite(value)) {
@@ -29,7 +30,7 @@ bool all_finite(const std::vector<double> &values)
   return true;
 }
 
-void fail(Kinemarics::Response &response, const std::string &reason)
+void fail(Kinemarics::Response & response, const std::string & reason)
 {
   response.success = false;
   response.reason = reason;
@@ -135,7 +136,7 @@ void service_callback(
     }
 
     fail(*response, "kin_name must be fk or ik");
-  } catch (const std::exception &error) {
+  } catch (const std::exception & error) {
     fail(*response, std::string("kinematics exception: ") + error.what());
   } catch (...) {
     fail(*response, "kinematics failed with an unknown exception");
@@ -144,7 +145,7 @@ void service_callback(
 
 }  // namespace
 
-int main(int argc, char **argv)
+int main(int argc, char ** argv)
 {
   rclcpp::init(argc, argv);
   auto node = std::make_shared<rclcpp::Node>("dofbot_kinemarics_server");

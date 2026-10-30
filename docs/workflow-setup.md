@@ -4,7 +4,7 @@
 决策见 [Git 与 DevOps](agents/git-devops.md)；旧原生库的边界见
 [ADR 0003](adr/0003-layered-ci-and-manual-delivery.md)。
 
-## 当前状态（2026-10-28）
+## 当前状态（2026-10-30）
 
 [PR #5](https://github.com/Xtinerpher/MechanicalArmOperatingSystem/pull/5) 已 squash 合并。
 ROS Actions 演练在提交 `42cd37b` 上通过，
@@ -13,10 +13,35 @@ ROS Actions 演练在提交 `42cd37b` 上通过，
 仓库变量 `ROS_CI_ENABLED=true` 已设置，后续相关 ROS 变更会自动选择 ROS job。
 实时进度和证据统一跟踪在 [Issue #4](https://github.com/Xtinerpher/MechanicalArmOperatingSystem/issues/4)。
 
-已完成真实 Humble 镜像 digest 核验和无运动 ROS 模型 CI 验证。
-管理员门禁设置、远端 triage 标签补齐、Atlas 完整构建、
-双版本交付/回滚以及文档路径选择验证仍待实际结果；文件存在不表示这些步骤通过。
-当前协作者账号只有写权限，管理员设置由仓库所有者执行。
+[PR #19](https://github.com/Xtinerpher/MechanicalArmOperatingSystem/pull/19) 已修复
+Atlas 离线 XML schema 解析；[PR #20](https://github.com/Xtinerpher/MechanicalArmOperatingSystem/pull/20)
+已合并课程包格式修复和 Atlas 验证记录。最新 `main` 提交
+`2149bcc014a0e954cbe68c5b486280b027061446` 的
+[CI run 41043856120](https://github.com/Xtinerpher/MechanicalArmOperatingSystem/actions/runs/41043856120)
+中，`fast-checks`、`ros-build-test` 和 `ci-gate` 全部通过。
+
+| 工作 | 已有证据与剩余范围 |
+| --- | --- |
+| 镜像与本地 Docker | Humble digest 核验、GitHub 演练和本地 Docker ROS 检查已通过 |
+| 设置工具 | 协作者标签与管理员设置已分离，权限预检及保留已有标签的行为已有测试；远端标签尚未补齐 |
+| GitHub 应用检查 | 已构建测试 `dofbot_info` 和 `dofbot_sorting`，通过替身 Service/Action 启停与无运动模型检查；不构建课程 ARM64 可执行文件 |
+| Atlas 课程包 | 干净候选 `ee64f0c5c1345b3666f2a12f77a44545ac57b073` 的 `dofbot_info`、`dofbot_moveit` 构建、包测试、依赖解析和模型检查通过，脚本退出码为 `0` |
+| Atlas cppcheck | 原始报告为 `18 tests, 0 errors, 0 failures, 2 skipped`；两项因 cppcheck 2.7 性能保护跳过，后续指定 C++ 模式的独立 Atlas 补测返回 `No problems found`、退出码 `0` |
+| Atlas 应用 | `dofbot_sorting` 在 Atlas 的构建、测试和无运动通信尚待执行；推理、批次与 Web 完整链路和实机验收未完成 |
+| 路径选择 | 后续 ROS 变更已实际触发 ROS job；纯文档 PR #21 的 run `41046002562` 已跳过 ROS job，且 `fast-checks` 与 `ci-gate` 均成功 |
+| 仓库门禁 | 默认分支为 `main`；自动删除远端分支设置仍为 `false`；分支保护 API 返回 404，当前账号无管理员权限，保护是否生效仍需所有者核实 |
+| 发布与回滚 | 双版本安装、回滚和发布审批尚未演练，按第七节安排在首个演示之后 |
+
+Atlas 环境、完整受测 SHA、归档摘要及限制见
+[课程包验证记录](test-records/2026-10-30-4-ee64f0c.md)。cppcheck 补测依据为操作者提供的
+终端输出，补测文件仍在 Atlas，尚未下载；原始聚合报告未被改写。该记录保持
+`Software result: partial`，不作为完整应用或发布就绪的证据。原生依赖能解析不证明
+运动学 ABI 或数值正确，尚未执行求解请求。
+
+2026-10-30 已补充纯文档 PR 所需的 `risk:low`；远端仍缺
+`needs-triage`、`needs-info` 和 `ready-for-human`。
+PR #19、#20 的远端分支已在各次合并批准后显式删除；这不代表仓库自动删除设置已启用。
+管理员门禁由所有者执行，Issue #4 保持打开，直到剩余事项有证据或明确转交关联后续 Issue。
 
 首版方案已确定新增 `dofbot_sorting`、FastAPI 和 Vue 3。Issue #6 已建立接口包、
 无运动应用替身及两包 Docker 构建入口；视觉、批次、FastAPI、前端构建与静态产物校验
@@ -94,6 +119,12 @@ gh variable set ROS_CI_ENABLED --body true
 若当前协作者不能设置变量，由所有者执行。随后验证 ROS 输入变更会选中该 job，
 纯文档变化跳过；失败、取消或意外跳过选中检查均应令 `ci-gate` 失败。
 只有 `ci-gate` 作为必需检查，避免文档 PR 因 ROS 跳过而卡住。
+PR #20 及合并后的 `main` CI 已证明 ROS 输入变更会选中该 job；
+纯文档 [PR #21](https://github.com/Xtinerpher/MechanicalArmOperatingSystem/pull/21) 的
+[run 41046002562](https://github.com/Xtinerpher/MechanicalArmOperatingSystem/actions/runs/41046002562)
+已跳过 `ros-build-test`，且 `fast-checks`、`ci-gate` 成功。该 run 的功能分支提交为
+`e368c6babdd9f7eac22c3098982a332d63200b34`，实际 checkout 为 PR 合并测试提交
+`edf24895c7c972a1bc07da1c279ea75307c43985`；这项结果验证路径选择，不增加 ROS 或 Atlas 验收范围。
 
 ## 4. 所有者配置仓库门禁
 
@@ -148,7 +179,10 @@ conda activate ros-arm-env
 bash scripts/atlas/checks.sh /absolute/candidate/ros2_dofbot_ws
 ```
 
-脚本检查 ARM64、原生依赖、完整构建/测试和无运动模型显示。
+当前脚本检查 ARM64、原生依赖、课程包及其依赖的构建/测试和无运动模型显示。
+它只选择 `dofbot_moveit` 及其依赖，未包含平级的 `dofbot_sorting`；
+应用包的 Atlas 构建、测试和替身通信需要补充验证，脚本扩展要求见第八节。
+课程包验证已通过，具体结果见顶部记录；这不表示首版应用或 F1–F4 已验收。
 旧库需要 `liborocos-kdl.so.1.4`；缺失时获取兼容构建，不用跨 ABI 软链接绕过。
 为本机模型检查保留 ROS domain 83，避免已有运行节点污染结果。
 复制 [Atlas 记录模板](test-records/TEMPLATE.md)，记录完整 SHA、环境与日志；

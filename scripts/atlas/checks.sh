@@ -11,6 +11,12 @@ case ":${AMENT_PREFIX_PATH:-}:${CMAKE_PREFIX_PATH:-}:${COLCON_PREFIX_PATH:-}" in
 esac
 source /opt/ros/humble/setup.bash
 [[ "${ROS_DISTRO:-}" == humble ]] || exit 2
+# Atlas may be offline; use the reviewed local ROS package schema when present.
+schema_catalog="$tools/../ci/ros-schema/catalog.xml"
+if [[ -f "$schema_catalog" ]]; then
+  XML_CATALOG_FILES="$schema_catalog${XML_CATALOG_FILES:+:$XML_CATALOG_FILES}"
+  export XML_CATALOG_FILES
+fi
 library="$workspace/src/dofbot_moveit/lib/libdofbot_kinemarics.so"
 LD_LIBRARY_PATH="$(dirname "$library"):${LD_LIBRARY_PATH:-}"
 export LD_LIBRARY_PATH
