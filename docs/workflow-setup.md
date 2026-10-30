@@ -28,7 +28,7 @@ Atlas 离线 XML schema 解析；[PR #20](https://github.com/Xtinerpher/Mechanic
 | Atlas 课程包 | 干净候选 `ee64f0c5c1345b3666f2a12f77a44545ac57b073` 的 `dofbot_info`、`dofbot_moveit` 构建、包测试、依赖解析和模型检查通过，脚本退出码为 `0` |
 | Atlas cppcheck | 原始报告为 `18 tests, 0 errors, 0 failures, 2 skipped`；两项因 cppcheck 2.7 性能保护跳过，后续指定 C++ 模式的独立 Atlas 补测返回 `No problems found`、退出码 `0` |
 | Atlas 应用 | `dofbot_sorting` 在 Atlas 的构建、测试和无运动通信尚待执行；推理、批次与 Web 完整链路和实机验收未完成 |
-| 路径选择 | 后续 ROS 变更已实际触发 ROS job；纯文档变更跳过 ROS job 尚待单独的托管 CI 证据 |
+| 路径选择 | 后续 ROS 变更已实际触发 ROS job；纯文档 PR #21 的 run `41046002562` 已跳过 ROS job，且 `fast-checks` 与 `ci-gate` 均成功 |
 | 仓库门禁 | 默认分支为 `main`；自动删除远端分支设置仍为 `false`；分支保护 API 返回 404，当前账号无管理员权限，保护是否生效仍需所有者核实 |
 | 发布与回滚 | 双版本安装、回滚和发布审批尚未演练，按第七节安排在首个演示之后 |
 
@@ -120,7 +120,11 @@ gh variable set ROS_CI_ENABLED --body true
 纯文档变化跳过；失败、取消或意外跳过选中检查均应令 `ci-gate` 失败。
 只有 `ci-gate` 作为必需检查，避免文档 PR 因 ROS 跳过而卡住。
 PR #20 及合并后的 `main` CI 已证明 ROS 输入变更会选中该 job；
-纯文档 PR 的实际跳过结果仍待记录，本地路径选择测试不能替代该托管 CI 证据。
+纯文档 [PR #21](https://github.com/Xtinerpher/MechanicalArmOperatingSystem/pull/21) 的
+[run 41046002562](https://github.com/Xtinerpher/MechanicalArmOperatingSystem/actions/runs/41046002562)
+已跳过 `ros-build-test`，且 `fast-checks`、`ci-gate` 成功。该 run 的功能分支提交为
+`e368c6babdd9f7eac22c3098982a332d63200b34`，实际 checkout 为 PR 合并测试提交
+`edf24895c7c972a1bc07da1c279ea75307c43985`；这项结果验证路径选择，不增加 ROS 或 Atlas 验收范围。
 
 ## 4. 所有者配置仓库门禁
 
