@@ -12,7 +12,7 @@ find_package(ament_index_cpp REQUIRED)
 find_package(kdl_parser REQUIRED)
 find_package(dofbot_info REQUIRED)
 
-set(dependencies 
+set(dependencies
   rclcpp
   ament_index_cpp
   kdl_parser
