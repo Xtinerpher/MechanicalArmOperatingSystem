@@ -145,6 +145,8 @@ class RosRuntimeTests(unittest.TestCase):
         from dofbot_info.action import Motion
         from dofbot_info.msg import PointMm as RosPointMm
 
+        observation_feedback_received = Event()
+
         class FakeKinematics:
             def solve(self, point_m, *, orientation_rpy_rad, current_joints_deg):
                 return KinematicsSolution(True, (90.0,) * 5)
@@ -156,6 +158,11 @@ class RosRuntimeTests(unittest.TestCase):
 
             def move_joints(self, joints):
                 self.moves.append(tuple(joints))
+                if len(self.moves) == 6:
+                    # Humble removes feedback callbacks once the result arrives.
+                    # Keep this fast substitute active until feedback is consumed.
+                    if not observation_feedback_received.wait(timeout=2.0):
+                        raise TimeoutError("observation phase feedback was not received")
 
             def set_gripper(self, angle):
                 self.gripper.append(float(angle))
@@ -184,6 +191,12 @@ class RosRuntimeTests(unittest.TestCase):
         self.executor.add_node(node)
         client = self.client.__class__(context=self.context, namespace=namespace)
         feedback = []
+
+        def receive_feedback(message):
+            feedback.append(message.feedback)
+            if message.feedback.phase == "returning_to_observe":
+                observation_feedback_received.set()
+
         try:
             result = client.motion(
                 Motion.Goal(
@@ -192,16 +205,17 @@ class RosRuntimeTests(unittest.TestCase):
                     pick_mm=[RosPointMm(x=10.0, y=20.0, z=30.0)],
                     bin_id="harmful",
                 ),
-                feedback_callback=lambda message: feedback.append(message.feedback),
+                feedback_callback=receive_feedback,
             )
             self.assertEqual(result.state, "completed")
             phases = [item.phase for item in feedback
                       if item.state == "running" and item.phase]
             self.assertEqual(
-                phases[:5],
-                ["approaching", "gripping", "lifting", "transferring", "releasing"],
+                phases,
+                ["approaching", "gripping", "lifting", "transferring", "releasing",
+                 "returning_to_observe"],
             )
-            self.assertIn("returning_to_observe", phases)
+            self.assertTrue(all(item.command_id == "executor-sort" for item in feedback))
             self.assertEqual(len(actuator.moves), 6)
             self.assertEqual(actuator.gripper, [20.0, 130.0, 20.0])
         finally:

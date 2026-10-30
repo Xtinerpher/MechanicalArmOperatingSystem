@@ -83,6 +83,48 @@ its configuration. These Docker checks use device substitutes
 and do not establish real joint, tool-offset, height, placement or `Arm_Lib`
 behavior.
 
+## Hosted CI follow-up: feedback/result ordering
+
+GitHub run [40990432535](https://github.com/Xtinerpher/MechanicalArmOperatingSystem/actions/runs/40990432535)
+tested feature HEAD `fa298d35ebdbfb65d2d11d8f28b14e64c60d9a1b`
+after the approved history-only rebase. Fast checks passed, but the application
+suite had 41 passed and one failure in
+`test_motion_action_node_executes_sort_sequence_over_dds`: the result arrived
+before the client had consumed the last phase feedback. This is a failed hosted
+run, not evidence that the PR checks have passed.
+
+Humble's ActionClient removes the goal's feedback callback when the result
+request completes; consuming the result does not establish that all earlier
+feedback was dispatched. The unchanged test reproduced four failures in 40
+runs. The sort test now keeps its fast substitute's last movement pending until
+the client receives the returning-to-observe feedback, with a bounded two-second
+Event wait. It still exercises `SortingClient.motion()`, checks all six running
+phases in order and verifies their command IDs. It does not add a fixed delay,
+weaken the phase assertion or change production motion/client behavior. The
+updated test passed 40/40 repeated runs.
+
+The latest source snapshot is based on that HEAD plus the test-only patch.
+All 60 selected source files are recorded in
+`artifacts/ros/github-40990432535/feedback-fix/provenance.json`; source-manifest
+SHA-256: `b7bf2238b9f0f3b3cff2ac63b67552f508825dc39d8a7e8702d70afcee89dc86`.
+The first full cached-image run had 41 passed and one unrelated failure in the
+unchanged lifecycle interruption test. Its logs and exit 1 remain under
+`artifacts/ros/github-40990432535/feedback-fix/`. Repeating the same immutable
+source snapshot passed application 42/42, colcon aggregate 46 with zero
+errors/failures/skips, interface lint, Action/Service and model smoke; exit 0.
+Those complete logs remain under `feedback-fix-rerun/` in the same parent
+directory. Fast checks, workflow tests 36/36, py_compile and diff checks passed;
+local ShellCheck remains unavailable.
+
+The lifecycle failure is still unresolved: an independent 20-run loop of the
+unchanged lifecycle test had three failures because the child PID still existed
+after the smoke process returned. No lifecycle or process-management code was
+modified in this follow-up, and the passing rerun does not establish that this
+separate instability is fixed. The hosted failure log, repeat-loop scripts and
+before/after logs are retained under
+`artifacts/ros/github-40990432535/`. A future push needs its own hosted CI result;
+the local rerun and the earlier 42/42 snapshot do not replace it.
+
 ## Physical acceptance (manual and separate)
 
 | Requirement / case | Expected | Observed | Evidence |
