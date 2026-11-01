@@ -49,6 +49,16 @@ expiry, recover after restart, or persist records; those are Issue #9 work.
 Image references beginning with `substitute://` identify fixtures, not saved
 image evidence. `completed` is a simulated control result, never physical placement.
 
+## Vision implementation (#8)
+
+`sorting_vision` provides fresh capture, YOLOv5s preprocessing/postprocessing and
+PNG evidence through the same `Scan` contract. `sorting_vision_check` runs that
+pipeline on a fixed image with either a model or fixture predictions. See
+[VISION.md](VISION.md) for runnable commands, the exact tensor/calibration
+contract, resource retrieval and pending Atlas acceptance. The caller must first
+confirm the calibrated observing pose by readback; the vision node has no motor
+access. Run it separately from the substitute endpoint.
+
 ## Wire contract
 
 | Endpoint under `/sorting` | Generated type | Meaning |
