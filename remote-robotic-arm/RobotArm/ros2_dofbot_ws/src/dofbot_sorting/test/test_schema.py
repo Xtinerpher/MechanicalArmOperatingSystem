@@ -32,8 +32,12 @@ class PackageSchemaTests(unittest.TestCase):
         )
         environment = os.environ.copy()
         existing_catalogs = environment.get("XML_CATALOG_FILES")
-        environment["XML_CATALOG_FILES"] = ":".join(
-            value for value in (str(catalog), existing_catalogs) if value
+        catalog_path = str(catalog)
+        existing_paths = (existing_catalogs or "").split(os.pathsep)
+        if catalog_path not in existing_paths:
+            existing_paths.insert(0, catalog_path)
+        environment["XML_CATALOG_FILES"] = os.pathsep.join(
+            value for value in existing_paths if value
         )
 
         for package in ("dofbot_info", "dofbot_sorting"):
