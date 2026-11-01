@@ -26,3 +26,16 @@
 /dist/
 *.pem
 *.key
+
+# Offline vision assets and local training environments.
+.idea/
+.environment-setup/
+.tools/
+.ipynb_checkpoints/
+pytest-cache-files-*/
+vision/sample_data/
+vision/runs/
+datasets/
+*.pt
+*.onnx
+*.om

@@ -1,0 +1,1 @@
+image_file,batch_id,scene_id,group_id,captured_at,camera_id,width_px,height_px,image_space,observation_pose_id,lighting,placement,occlusion,truncated,red_instances,green_instances,blue_instances,yellow_instances,review_status,source,notes

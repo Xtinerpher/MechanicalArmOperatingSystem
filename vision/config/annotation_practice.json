@@ -1,0 +1,13 @@
+{
+  "purpose": "annotation_practice_only",
+  "group_id": "course_reference_montage",
+  "source": "课程参考拼图的裁剪图，仅供本地标注练习，不用于正式训练或验收，不公开再分发",
+  "bbox_format": "xyxy_exclusive",
+  "bbox_kind": "whole_visible_object",
+  "annotations": [
+    {"image": "scene_03.png", "color": "green", "bbox_px": [209, 23, 295, 140]},
+    {"image": "scene_05.png", "color": "red", "bbox_px": [206, 12, 315, 143]},
+    {"image": "scene_06.png", "color": "yellow", "bbox_px": [45, 65, 159, 194]},
+    {"image": "scene_07.png", "color": "blue", "bbox_px": [107, 2, 219, 135]}
+  ]
+}

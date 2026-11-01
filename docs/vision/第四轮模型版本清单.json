@@ -1,0 +1,81 @@
+{
+  "model_id": "fourth180_topface",
+  "architecture": "YOLOv5s v7.0",
+  "classes": [
+    "red",
+    "green",
+    "blue",
+    "yellow"
+  ],
+  "bbox_kind": "colored_top_face",
+  "input_shape": [
+    1,
+    3,
+    640,
+    640
+  ],
+  "output_shape": [
+    1,
+    25200,
+    9
+  ],
+  "training": {
+    "images": 180,
+    "instances": 416,
+    "instances_by_color": {
+      "red": 111,
+      "green": 99,
+      "blue": 101,
+      "yellow": 105
+    },
+    "epochs": 100,
+    "validation_reuses_training_images": true,
+    "independent_test_metric_from_training": false
+  },
+  "deployment": {
+    "soc_version": "Ascend310B1",
+    "cann_toolkit": "6.2.RC1",
+    "input_dtype": "float16",
+    "output_dtype": "float16",
+    "confidence": 0.25,
+    "nms_iou": 0.45
+  },
+  "files": {
+    "weights": {
+      "path": "vision/runs/fourth180_topface/weights/best.pt",
+      "bytes": 14406575,
+      "sha256": "0a4094ba0cb8f73b44070ea83c7b7c74fcedd9d55c676ebf8b0248f2ad78bfd8"
+    },
+    "onnx": {
+      "path": "vision/runs/fourth180_export_20261030/fourth180.onnx",
+      "bytes": 28521210,
+      "sha256": "9dd2a0d2f302cadcf3035ad7375d49c4690fd03c2477f6676385da361af5d9b5"
+    },
+    "om": {
+      "path": "vision/runs/fourth180_export_20261030/fourth180_atlas_om_20261030/output/fourth180_bs1.om",
+      "bytes": 15241561,
+      "sha256": "d69a8913322bedf31d335760cfdd3dd56ec32dbd6e913ac9c450f1a8028ac8d3"
+    },
+    "deployment_package": {
+      "path": "vision/runs/fourth180_export_20261030/fourth180_atlas_om_20261030.tar.gz",
+      "bytes": 52108433,
+      "sha256": "b1f7155cee0978e880d703c139ec5a099c2c576d041a1bdc3d1a836b372dc879"
+    }
+  },
+  "validation": {
+    "local_tests": "54 passed on 2026-11-01",
+    "onnx_real_image_comparison": true,
+    "atc_conversion": true,
+    "om_metadata_verified": true,
+    "device_test": {
+      "source": "user_feedback",
+      "reported_at": "2026-11-01",
+      "result": "tested_on_actual_device_with_good_results",
+      "logs_received": false
+    },
+    "formal_accuracy_accepted": false,
+    "formal_latency_accepted": false,
+    "team_interface_integration_verified": false
+  },
+  "artifact_policy": "Model binaries, datasets and run logs stay local and are excluded from Git. Retrieve the actual model package from the visual-module owner and verify SHA256."
+}
