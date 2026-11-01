@@ -122,7 +122,9 @@ class MotionActionNode(Node):
         def publish(status):
             goal_handle.publish_feedback(Motion.Feedback(**status.as_dict()))
 
-        result_future = Future()
+        # The worker completes on a different thread. Bind this future to the
+        # node's executor so Humble reschedules the waiting action coroutine.
+        result_future = Future(executor=self.executor)
         worker_future = self._worker_pool.submit(
             self.motion_executor.execute, command, feedback=publish
         )
@@ -132,6 +134,7 @@ class MotionActionNode(Node):
                 result_future.set_result(worker.result())
             except Exception as error:
                 result_future.set_exception(error)
+            self.executor.wake()
 
         worker_future.add_done_callback(finish)
         status = await result_future
