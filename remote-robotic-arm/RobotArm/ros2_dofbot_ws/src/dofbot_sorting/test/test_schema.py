@@ -13,16 +13,24 @@ class PackageSchemaTests(unittest.TestCase):
     def test_valid_manifests_pass_and_invalid_version_fails(self):
         from ament_index_python.packages import get_package_share_directory
 
+        environment = os.environ.copy()
         search_roots = (
             tuple(Path(__file__).resolve().parents)
             + (Path.cwd(),)
             + tuple(Path.cwd().parents)
         )
+        catalog_candidates = [
+            parent / "ci" / "ros-schema" / "catalog.xml"
+            for parent in search_roots
+        ]
+        catalog_candidates.extend(
+            Path(value)
+            for value in environment.get("XML_CATALOG_FILES", "").split(os.pathsep)
+            if value
+        )
         catalog = next(
             (
-                parent / "ci" / "ros-schema" / "catalog.xml"
-                for parent in search_roots
-                if (parent / "ci" / "ros-schema" / "catalog.xml").is_file()
+                candidate for candidate in catalog_candidates if candidate.is_file()
             ),
             None,
         )
@@ -30,7 +38,6 @@ class PackageSchemaTests(unittest.TestCase):
             catalog,
             "offline ROS schema catalog is required for package validation",
         )
-        environment = os.environ.copy()
         existing_catalogs = environment.get("XML_CATALOG_FILES")
         catalog_path = str(catalog)
         existing_paths = (existing_catalogs or "").split(os.pathsep)
