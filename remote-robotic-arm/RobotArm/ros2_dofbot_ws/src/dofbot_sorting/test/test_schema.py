@@ -1,5 +1,6 @@
 """Keep package schema validation active when the runtime has no network."""
 
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -12,9 +13,37 @@ class PackageSchemaTests(unittest.TestCase):
     def test_valid_manifests_pass_and_invalid_version_fails(self):
         from ament_index_python.packages import get_package_share_directory
 
+        search_roots = (
+            tuple(Path(__file__).resolve().parents)
+            + (Path.cwd(),)
+            + tuple(Path.cwd().parents)
+        )
+        catalog = next(
+            (
+                parent / "ci" / "ros-schema" / "catalog.xml"
+                for parent in search_roots
+                if (parent / "ci" / "ros-schema" / "catalog.xml").is_file()
+            ),
+            None,
+        )
+        self.assertIsNotNone(
+            catalog,
+            "offline ROS schema catalog is required for package validation",
+        )
+        environment = os.environ.copy()
+        existing_catalogs = environment.get("XML_CATALOG_FILES")
+        environment["XML_CATALOG_FILES"] = ":".join(
+            value for value in (str(catalog), existing_catalogs) if value
+        )
+
         for package in ("dofbot_info", "dofbot_sorting"):
             path = Path(get_package_share_directory(package)) / "package.xml"
-            valid = subprocess.run(["ament_xmllint", str(path)], capture_output=True, text=True)
+            valid = subprocess.run(
+                ["ament_xmllint", str(path)],
+                capture_output=True,
+                text=True,
+                env=environment,
+            )
             self.assertEqual(valid.returncode, 0, valid.stdout + valid.stderr)
             with tempfile.TemporaryDirectory() as folder:
                 invalid = Path(folder) / "package.xml"
@@ -22,7 +51,11 @@ class PackageSchemaTests(unittest.TestCase):
                 version_start = text.index("<version>") + len("<version>")
                 version_end = text.index("</version>")
                 invalid.write_text(text[:version_start] + "invalid" + text[version_end:])
-                result = subprocess.run(["ament_xmllint", str(invalid)],
-                                        capture_output=True, text=True)
+                result = subprocess.run(
+                    ["ament_xmllint", str(invalid)],
+                    capture_output=True,
+                    text=True,
+                    env=environment,
+                )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("not accepted by the pattern", result.stderr)
