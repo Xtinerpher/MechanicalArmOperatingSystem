@@ -21,8 +21,13 @@ def main():
     client = SortingClient(namespace=namespace)
     proc = None
     interrupted = False
+    spawning_child = False
 
     def interrupt(signum, frame):
+        nonlocal interrupted
+        if spawning_child:
+            interrupted = True
+            return
         raise KeyboardInterrupt
 
     previous_handlers = {
@@ -30,10 +35,18 @@ def main():
         for signum in (signal.SIGINT, signal.SIGTERM)
     }
     try:
-        proc = subprocess.Popen([
-            sys.executable, "-m", "dofbot_sorting.ros_substitute",
-            "--ros-args", "-r", "__ns:=/" + namespace,
-        ], start_new_session=True)
+        # A child can exist before Popen returns its handle. Defer the stop
+        # exception until assignment so finally can always terminate and reap it.
+        spawning_child = True
+        try:
+            proc = subprocess.Popen([
+                sys.executable, "-m", "dofbot_sorting.ros_substitute",
+                "--ros-args", "-r", "__ns:=/" + namespace,
+            ], start_new_session=True)
+        finally:
+            spawning_child = False
+        if interrupted:
+            raise KeyboardInterrupt
         status = client.motion(Motion.Goal(command_id="smoke-observe", action="observe"))
         if status.state != "completed" or status.command_id != "smoke-observe":
             raise RuntimeError(f"unexpected motion result: {status}")
