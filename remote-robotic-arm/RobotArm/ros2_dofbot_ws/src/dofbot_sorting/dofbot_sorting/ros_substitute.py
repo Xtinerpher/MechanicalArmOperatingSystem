@@ -34,7 +34,7 @@ class SubstituteSortingNode(Node):
         self.delay_lock = Lock()
         self.pending_delays = set()
         self.stopping = False
-        self.stopped = Future()
+        self.stopped = None
         self.group = ReentrantCallbackGroup()
         self.batch_lock = Lock()
         self.batches = {batch_id: {
@@ -131,7 +131,7 @@ class SubstituteSortingNode(Node):
                 return False
             if duration <= 0:
                 return True
-            done = Future()
+            done = Future(executor=self.executor)
             timer = self.create_timer(duration, finish, callback_group=self.group)
             self.pending_delays.add(done)
 
@@ -147,12 +147,17 @@ class SubstituteSortingNode(Node):
     def stop(self):
         """Settle fixture delays; wait for this future before stopping the executor."""
         with self.delay_lock:
+            if self.stopped is None:
+                self.stopped = Future(executor=self.executor)
             self.stopping = True
             for done in self.pending_delays:
                 if not done.done():
                     done.set_result(False)
             if not self.pending_delays:
                 self.stopped.set_result(None)
+            executor = self.executor
+        if executor is not None:
+            executor.wake()
         return self.stopped
 
     async def scan(self, request, response):
