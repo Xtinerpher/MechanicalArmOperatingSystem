@@ -1,0 +1,5 @@
+{
+  "routes": null,
+  "requestTimeoutMs": 6000,
+  "pollIntervalMs": 1000
+}
