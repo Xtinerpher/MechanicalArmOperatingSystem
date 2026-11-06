@@ -54,6 +54,7 @@ class SubstituteSortingNode(Node):
 
     def control(self, request, response):
         # This in-memory fixture exercises the wire contract; it never schedules motion.
+        response.request_id = request.request_id
         if not request.session_id:
             response.reason = "session_id is required"
             return response
