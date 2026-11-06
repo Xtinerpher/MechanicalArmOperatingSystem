@@ -141,10 +141,31 @@ class HttpTests(BackendFixture):
         self.assertEqual(self.client.get("/api/v1/images/scan1/annotated").status_code, 500)
         self.assertEqual(self.client.get("/api/v1/images/missing/original").status_code, 404)
 
+    def test_frontend_runtime_config_is_json_without_cache_and_reads_current_file(self):
+        config = {"routes": None, "requestTimeoutMs": 6000, "pollIntervalMs": 1000}
+        config_file = self.static / "console-config.json"
+        config_file.write_text(json.dumps(config), encoding="utf-8")
+        response = self.client.get("/console-config.json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["content-type"], "application/json")
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(response.json(), config)
+        config["pollIntervalMs"] = 2000
+        config_file.write_text(json.dumps(config), encoding="utf-8")
+        self.assertEqual(self.client.get("/console-config.json").json(), config)
+
+    def test_missing_frontend_runtime_config_returns_json_error_without_cache(self):
+        response = self.client.get("/console-config.json")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.headers["content-type"], "application/json")
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(response.json()["code"], "not_found")
+
     def test_api_and_asset_errors_never_return_spa_html(self):
+        (self.static / "private.json").write_text('{"private": true}', encoding="utf-8")
         for url in ("/", "/monitor", "/records"):
             self.assertEqual(self.client.get(url).status_code, 200)
-        for url in ("/api/v1/absent", "/assets/absent.js", "/foo", "/images/absent.png"):
+        for url in ("/api/v1/absent", "/assets/absent.js", "/foo", "/images/absent.png", "/private.json"):
             result = self.client.get(url)
             self.assertEqual(result.status_code, 404)
             self.assertIn("code", result.json())

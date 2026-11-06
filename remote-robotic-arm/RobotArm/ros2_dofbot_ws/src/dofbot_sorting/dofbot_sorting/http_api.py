@@ -86,7 +86,7 @@ def create_app(queries, gateway, *, image_root, static_root=None, allowed_origin
     @app.middleware("http")
     async def no_cache(request, call_next):
         response = await call_next(request)
-        if request.url.path.startswith("/api/"):
+        if request.url.path.startswith("/api/") or request.url.path == "/console-config.json":
             response.headers["Cache-Control"] = "no-store"
             response.headers["X-Content-Type-Options"] = "nosniff"
         return response
@@ -228,7 +228,7 @@ def create_app(queries, gateway, *, image_root, static_root=None, allowed_origin
             raise BackendError("not_found", "frontend static artifact not configured", 404)
         if path in ("", "monitor", "records"):
             file = static / "index.html"
-        elif path.startswith("assets/"):
+        elif path == "console-config.json" or path.startswith("assets/"):
             file = (static / path).resolve()
             if not file.is_relative_to(static):
                 raise BackendError("not_found", "resource does not exist", 404)
@@ -236,6 +236,6 @@ def create_app(queries, gateway, *, image_root, static_root=None, allowed_origin
             raise BackendError("not_found", "resource does not exist", 404)
         if not file.is_file():
             raise BackendError("not_found", "resource does not exist", 404)
-        return FileResponse(file)
+        return FileResponse(file, media_type="application/json" if path == "console-config.json" else None)
 
     return app

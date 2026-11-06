@@ -41,6 +41,11 @@ python3 -m dofbot_sorting.backend_cli serve \
 接口文档在 `http://127.0.0.1:8000/docs`。生产部署时由 Atlas 的同源入口提供页面；
 按实际访问地址设置 `--allowed-origin`，需要多个可信入口时重复该参数。
 如需一起提供构建后的 Vue 页面，再指定 `--static-root <web/dist的绝对路径>`。
+前端启动时读取同源 `/console-config.json`；部署时将该文件放在 static_root 根目录。
+后端按文件内容返回 `application/json`，成功和缺失响应均带 `Cache-Control: no-store`。
+文件缺失时返回 JSON 404，不回退到页面；其他任意根目录文件不会因此开放。
+PR #25 自带配置的 `routes:null` 表示接口尚未配置。提供此文件仅解决启动资源读取，
+实际接入仍需同步本文的页面凭据、控制权、请求收敛和 DTO 约定。
 HTTP 进程固定单 worker，禁止 reload、多 worker 或并行启动多个 HTTP 实例。
 不启用跨域 CORS；开发服务器应把 `/api` 代理到此服务。
 
@@ -225,6 +230,12 @@ ROS 集成测试已加入但未运行，Atlas 资源、设备就绪、租约参�
 现有全仓库工作流测试还依赖 Linux 的 fcntl 与可执行 shebang；Windows 上的相关失败
 应在 Linux CI 复验，不能解释为已完成全部 CI。
 本次不修改 CI/CD、不执行已有库升级，也不提供任何硬件验收结论。
+
+2026-11-06 静态配置修复验证：Windows / Python 3.12.14，安装仓库锁定的后端测试依赖后，
+执行上述 `unittest` 命令，38 项中 37 项通过，1 项因缺少 ROS 2 及生成接口而跳过。
+新增 HTTP 回归覆盖配置文件的 JSON 内容、类型、禁止缓存、文件更新后重新读取及缺失错误；
+同时验证已有但未允许的根目录文件仍返回 JSON 404。修复前新增测试分别复现 404 和缺少缓存头。
+该结果来自 FastAPI TestClient 与临时真实 SQLite，不代表浏览器、Humble、Atlas 或实体联调通过。
 
 ## 来源与接口增量
 
