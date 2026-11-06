@@ -237,6 +237,12 @@ ROS 集成测试已加入但未运行，Atlas 资源、设备就绪、租约参�
 同时验证已有但未允许的根目录文件仍返回 JSON 404。修复前新增测试分别复现 404 和缺少缓存头。
 该结果来自 FastAPI TestClient 与临时真实 SQLite，不代表浏览器、Humble、Atlas 或实体联调通过。
 
+测试入口为包内发现过程创建独立的 `unittest.TestLoader`，保留测试名称筛选，
+避免 Python 3.10 的嵌套发现改变外层目录、导致后续 workflow 测试发现中断。
+本地执行 `python -m unittest discover -s tests -p 'test_backend*.py' -v`，
+包括该入口的同级测试回归在内共 39 项，38 项通过、1 项 ROS 集成跳过。
+Python 3.10 全仓库执行结果以 PR #27 的对应提交 CI 为准。
+
 ## 来源与接口增量
 
 视觉归档按 PR #23 固定提交 `3fc97bd5ce204361da3119b0d4ec496f4975b8a2` 的
