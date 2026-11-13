@@ -40,7 +40,9 @@ def checked_homography(matrix: Any) -> NDArray[np.float64]:
 
 def rectify_image(image: Image, raw_to_image: Any, size: tuple[int, int]) -> Image:
     validate_size(size)
-    return cast(Image, cv2.warpPerspective(image, checked_homography(raw_to_image), size,
+    checked_homography(raw_to_image)
+    # Preserve the source matrix bytes: rescaling changes interpolation rounding.
+    return cast(Image, cv2.warpPerspective(image, np.asarray(raw_to_image, dtype=np.float64), size,
                                          flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT))
 
 

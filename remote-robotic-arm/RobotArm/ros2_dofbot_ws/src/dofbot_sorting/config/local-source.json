@@ -1,0 +1,113 @@
+{
+  "kind": "source_snapshot",
+  "source_zip_sha256": "5a7587eba9f95339747db1eeaa13246971a4dc155068ae5958411114cc4d7028",
+  "conditions": "Historical archive only; current physical plane, workspace and joint limits are unverified. Not a runnable measured configuration.",
+  "raw_size": [
+    640,
+    480
+  ],
+  "image_size": [
+    640,
+    480
+  ],
+  "source_corners": [
+    [
+      529,
+      21
+    ],
+    [
+      78,
+      45
+    ],
+    [
+      17,
+      450
+    ],
+    [
+      622,
+      412
+    ]
+  ],
+  "raw_to_image": [
+    [
+      1.474221123910534,
+      0.22204318162603107,
+      -124.98119083819304
+    ],
+    [
+      0.08905260315475202,
+      1.673446834283046,
+      -82.25121058880772
+    ],
+    [
+      2.2418134168209638e-05,
+      0.0008894945699878757,
+      1.0
+    ]
+  ],
+  "pixel_to_base": [
+    [
+      0.25,
+      0,
+      -64
+    ],
+    [
+      0,
+      -0.3333333333333333,
+      370
+    ],
+    [
+      0,
+      0,
+      1
+    ]
+  ],
+  "unit_scale_to_mm": 1,
+  "plane_z_mm": null,
+  "workspace_mm": null,
+  "observing_joints_deg": [
+    87,
+    124,
+    0,
+    0,
+    90
+  ],
+  "bin_joints_deg": {
+    "harmful": [
+      50,
+      20,
+      62,
+      43,
+      90
+    ],
+    "recyclable": [
+      37,
+      30,
+      54,
+      23,
+      90
+    ],
+    "kitchen": [
+      137,
+      38,
+      45,
+      19,
+      90
+    ],
+    "other": [
+      126,
+      23,
+      63,
+      41,
+      90
+    ]
+  },
+  "gripper_open_deg": 20,
+  "gripper_closed_deg": 133,
+  "model_size": [
+    640,
+    640
+  ],
+  "candidate_threshold": 0.25,
+  "nms_iou_threshold": 0.45
+}

@@ -79,7 +79,7 @@ class RosRuntimeTests(unittest.TestCase):
         arrived = Event()
 
         class FakeActuator:
-            def move_joints(self, joints):
+            def move_pose(self, joints, gripper_deg, duration_ms):
                 moving.set()
                 if not arrived.wait(timeout=5.0):
                     raise TimeoutError("test device did not finish moving")
@@ -89,14 +89,14 @@ class RosRuntimeTests(unittest.TestCase):
                 self.gripper = angle
 
             def read_joints(self):
-                return (90.0,) * 5
+                return self.moves[-1] if getattr(self, "moves", []) else (90.0,) * 5
 
         config = MotionConfig(
             observation_joints_deg=(90.0,) * 5,
-            bin_points_mm={"harmful": PointMm(1.0, 1.0, 1.0)},
-            approach_height_mm=1.0,
-            lift_height_mm=1.0,
-            transfer_height_mm=1.0,
+            bin_joints_deg={"harmful": (50, 20, 62, 43, 90)},
+            workspace_mm=(-100,200,0,400),
+            plane_z_mm=30,
+            plane_tolerance_mm=1,
             joint_limits_deg=((0.0, 180.0),) * 5,
             observation_tolerance_deg=1.0,
             gripper_open_deg=20.0,
@@ -162,9 +162,10 @@ class RosRuntimeTests(unittest.TestCase):
                 self.moves = []
                 self.gripper = []
 
-            def move_joints(self, joints):
+            def move_pose(self, joints, gripper_deg, duration_ms):
                 self.moves.append(tuple(joints))
-                if len(self.moves) == 6:
+                self.gripper.append(float(gripper_deg))
+                if len(self.moves) == 11:
                     # Humble removes feedback callbacks once the result arrives.
                     # Keep this fast substitute active until feedback is consumed.
                     if not observation_feedback_received.wait(timeout=2.0):
@@ -174,14 +175,14 @@ class RosRuntimeTests(unittest.TestCase):
                 self.gripper.append(float(angle))
 
             def read_joints(self):
-                return (90.0,) * 5
+                return self.moves[-1] if getattr(self, "moves", []) else (90.0,) * 5
 
         config = MotionConfig(
             observation_joints_deg=(90.0,) * 5,
-            bin_points_mm={"harmful": PointMm(100.0, 100.0, 30.0)},
-            approach_height_mm=40.0,
-            lift_height_mm=50.0,
-            transfer_height_mm=30.0,
+            bin_joints_deg={"harmful": (50, 20, 62, 43, 90)},
+            workspace_mm=(-100,200,0,400),
+            plane_z_mm=30,
+            plane_tolerance_mm=1,
             joint_limits_deg=((0.0, 180.0),) * 5,
             observation_tolerance_deg=1.0,
             gripper_open_deg=20.0,
@@ -222,8 +223,8 @@ class RosRuntimeTests(unittest.TestCase):
                  "returning_to_observe"],
             )
             self.assertTrue(all(item.command_id == "executor-sort" for item in feedback))
-            self.assertEqual(len(actuator.moves), 6)
-            self.assertEqual(actuator.gripper, [20.0, 130.0, 20.0])
+            self.assertEqual(len(actuator.moves), 11)
+            self.assertEqual(actuator.gripper, [20,20,20,130,130,130,130,20,20,20,20])
         finally:
             client.close()
             self.executor.remove_node(node)
@@ -239,9 +240,10 @@ class RosRuntimeTests(unittest.TestCase):
         from rclpy.node import Node
 
         class FakeActuator:
-            def move_joints(self, joints):
+            def move_pose(self, joints, gripper_deg, duration_ms):
                 self.moves = getattr(self, "moves", [])
                 self.moves.append(tuple(joints))
+                self.gripper.append(float(gripper_deg))
 
             def set_gripper(self, angle):
                 self.gripper = getattr(self, "gripper", [])
@@ -258,10 +260,10 @@ class RosRuntimeTests(unittest.TestCase):
 
         config = MotionConfig(
             observation_joints_deg=(90.0,) * 5,
-            bin_points_mm={"harmful": PointMm(100.0, 100.0, 30.0)},
-            approach_height_mm=40.0,
-            lift_height_mm=50.0,
-            transfer_height_mm=30.0,
+            bin_joints_deg={"harmful": (50, 20, 62, 43, 90)},
+            workspace_mm=(-100,200,0,400),
+            plane_z_mm=30,
+            plane_tolerance_mm=1,
             joint_limits_deg=((0.0, 180.0),) * 5,
             observation_tolerance_deg=1.0,
             gripper_open_deg=20.0,
@@ -309,23 +311,24 @@ class RosRuntimeTests(unittest.TestCase):
         from std_srvs.srv import Trigger
 
         class FakeActuator:
-            def move_joints(self, joints):
+            def move_pose(self, joints, gripper_deg, duration_ms):
                 self.moves = getattr(self, "moves", [])
                 self.moves.append(tuple(joints))
+                self.gripper.append(float(gripper_deg))
 
             def set_gripper(self, angle):
                 self.gripper = getattr(self, "gripper", [])
                 self.gripper.append(float(angle))
 
             def read_joints(self):
-                return (90.0,) * 5
+                return self.moves[-1] if getattr(self, "moves", []) else (90.0,) * 5
 
         config = MotionConfig(
             observation_joints_deg=(90.0,) * 5,
-            bin_points_mm={"harmful": PointMm(100.0, 100.0, 30.0)},
-            approach_height_mm=40.0,
-            lift_height_mm=50.0,
-            transfer_height_mm=30.0,
+            bin_joints_deg={"harmful": (50, 20, 62, 43, 90)},
+            workspace_mm=(-100,200,0,400),
+            plane_z_mm=30,
+            plane_tolerance_mm=1,
             joint_limits_deg=((0.0, 180.0),) * 5,
             observation_tolerance_deg=1.0,
             gripper_open_deg=20.0,

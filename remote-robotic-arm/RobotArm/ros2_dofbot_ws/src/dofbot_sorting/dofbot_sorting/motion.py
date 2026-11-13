@@ -27,7 +27,7 @@ class KinematicsClient(Protocol):
 class Actuator(Protocol):
     """Movement and gripper writes wait for their configured motion interval."""
 
-    def move_joints(self, joints_deg: Sequence[float]) -> None: ...
+    def move_pose(self, joints_deg: Sequence[float], gripper_deg: float, duration_ms: int) -> None: ...
 
     def set_gripper(self, angle_deg: float) -> None: ...
 
@@ -53,48 +53,44 @@ class MotionConfig:
     """
 
     observation_joints_deg: tuple[float, ...]
-    bin_points_mm: Mapping[str, PointMm]
-    approach_height_mm: float
-    lift_height_mm: float
-    transfer_height_mm: float
+    bin_joints_deg: Mapping[str, tuple[float, ...]]
     joint_limits_deg: tuple[tuple[float, float], ...]
     observation_tolerance_deg: float
     gripper_open_deg: float
     gripper_closed_deg: float
     orientation_rpy_rad: tuple[float, float, float]
+    workspace_mm: tuple[float, float, float, float]
+    plane_z_mm: float
+    plane_tolerance_mm: float
 
     def __post_init__(self) -> None:
         if len(self.observation_joints_deg) != 5:
-            raise ValueError("observation_joints_deg must contain five pose joints")
-        if len(self.joint_limits_deg) != len(self.observation_joints_deg):
-            raise ValueError("joint_limits_deg must match observation_joints_deg")
-        if len(self.orientation_rpy_rad) != 3:
-            raise ValueError("orientation_rpy_rad must contain roll, pitch and yaw")
-        if not all(math.isfinite(value) for value in self.observation_joints_deg):
-            raise ValueError("observation joints must be finite")
-        if not all(math.isfinite(value) for value in self.orientation_rpy_rad):
-            raise ValueError("orientation must be finite")
-        if self.observation_tolerance_deg < 0 or not math.isfinite(
-            self.observation_tolerance_deg
-        ):
-            raise ValueError("observation tolerance must be finite and non-negative")
-        for name, value in (
-            ("approach_height_mm", self.approach_height_mm),
-            ("lift_height_mm", self.lift_height_mm),
-            ("transfer_height_mm", self.transfer_height_mm),
-            ("gripper_open_deg", self.gripper_open_deg),
-            ("gripper_closed_deg", self.gripper_closed_deg),
-        ):
-            if not math.isfinite(value):
-                raise ValueError(f"{name} must be finite")
+            raise ValueError("five observation joints required")
+        if len(self.joint_limits_deg) != 5:
+            raise ValueError("five measured joint limits required")
         for lower, upper in self.joint_limits_deg:
             if not math.isfinite(lower) or not math.isfinite(upper) or lower > upper:
-                raise ValueError("joint limits must be finite ordered pairs")
-        for value, (lower, upper) in zip(self.observation_joints_deg, self.joint_limits_deg):
-            if not lower <= value <= upper:
-                raise ValueError("observation joints must be within configured limits")
-        if not all(point.is_finite() for point in self.bin_points_mm.values()):
-            raise ValueError("bin points must be finite")
+                raise ValueError("finite ordered joint limits required")
+        poses = [self.observation_joints_deg, *self.bin_joints_deg.values()]
+        poses += [(self.observation_joints_deg[0], 90, 90, 90, 90)]
+        for pose in poses:
+            if len(pose) != 5 or any(not math.isfinite(v) or not lo <= v <= hi
+                    for v, (lo, hi) in zip(pose, self.joint_limits_deg)):
+                raise ValueError("all observation, upright and taught joints must fit limits")
+        if not 0 <= self.gripper_open_deg < self.gripper_closed_deg <= 180:
+            raise ValueError("gripper requires 0 <= open < closed <= 180")
+        if (len(self.orientation_rpy_rad) != 3
+                or not all(math.isfinite(v) for v in self.orientation_rpy_rad)):
+            raise ValueError("finite orientation required")
+        for value in (self.observation_tolerance_deg, self.plane_tolerance_mm):
+            if not math.isfinite(value) or value < 0:
+                raise ValueError("finite nonnegative tolerances required")
+        if not math.isfinite(self.plane_z_mm):
+            raise ValueError("physical plane height required")
+        if (len(self.workspace_mm) != 4 or not all(math.isfinite(v) for v in self.workspace_mm)
+                or self.workspace_mm[0] >= self.workspace_mm[1]
+                or self.workspace_mm[2] >= self.workspace_mm[3]):
+            raise ValueError("measured workspace bounds required")
 
 
 class _MotionFailure(Exception):
@@ -319,101 +315,71 @@ class MotionExecutor:
         self._move_observation(command_id, feedback)
         return "returning_to_observe"
 
-    def _sort(
-        self,
-        command: MotionCommand,
-        feedback: Callable[[MotionStatus], None] | None,
-    ) -> str:
-        if command.pick_mm is None:
-            raise _MotionFailure("invalid_command", "sort requires a pick_mm point")
-        bin_point = self.config.bin_points_mm.get(command.bin_id)
-        if bin_point is None:
-            raise _MotionFailure("invalid_command", "bin_id has no configured target point")
-        try:
-            current_joints = self._read_joints()
-        except _MotionUnknown:
-            raise
-        self._check_current_joints(current_joints)
-
+    def _sort(self, command, feedback) -> str:
         pick = command.pick_mm
-        self._set_gripper(self.config.gripper_open_deg)
-        current_joints = self._move_point(
-            command.command_id,
-            PointMm(pick.x, pick.y, pick.z + self.config.approach_height_mm),
-            "approaching",
-            current_joints,
-            feedback,
-        )
-        current_joints = self._move_point(
-            command.command_id, pick, "gripping", current_joints, feedback
-        )
-        self._set_gripper(self.config.gripper_closed_deg)
-        current_joints = self._move_point(
-            command.command_id,
-            PointMm(pick.x, pick.y, pick.z + self.config.lift_height_mm),
-            "lifting",
-            current_joints,
-            feedback,
-        )
-        current_joints = self._move_point(
-            command.command_id,
-            PointMm(bin_point.x, bin_point.y,
-                    bin_point.z + self.config.transfer_height_mm),
-            "transferring",
-            current_joints,
-            feedback,
-        )
-        self._move_point(command.command_id, bin_point, "releasing", current_joints, feedback)
-        self._set_gripper(self.config.gripper_open_deg)
-        self._move_observation(command.command_id, feedback)
-        return "returning_to_observe"
-
-    def _move_point(
-        self,
-        command_id: str,
-        point_mm: PointMm,
-        phase: str,
-        current_joints: tuple[float, ...],
-        feedback: Callable[[MotionStatus], None] | None,
-    ) -> tuple[float, ...]:
-        self._phase = phase
-        self._emit(feedback, MotionStatus(command_id, MotionState.RUNNING.value, phase=phase))
-        point_m = (point_mm.x / 1000.0, point_mm.y / 1000.0, point_mm.z / 1000.0)
+        if pick is None or command.bin_id not in self.config.bin_joints_deg:
+            raise _MotionFailure("invalid_command", "sort requires a point and taught bin")
+        xmin, xmax, ymin, ymax = self.config.workspace_mm
+        if (not xmin <= pick.x <= xmax or not ymin <= pick.y <= ymax
+                or abs(pick.z - self.config.plane_z_mm) > self.config.plane_tolerance_mm):
+            raise _MotionFailure("unsupported_plane", "point outside the verified planar workspace")
+        current = self._read_joints()
+        self._check_current_joints(current)
         try:
+            # tar_z=0 selects the prototype planar solver. It is not physical Z.
             solution = self.kinematics.solve(
-                point_m,
+                (pick.x / 1000, pick.y / 1000, 0.0),
                 orientation_rpy_rad=self.config.orientation_rpy_rad,
-                current_joints_deg=current_joints,
-            )
+                current_joints_deg=current)
         except TimeoutError as error:
             raise _MotionUnknown("kinematics_timeout", str(error)) from error
         except Exception as error:
             raise _MotionUnknown("kinematics_communication", str(error)) from error
-        joints = self._check_solution(solution)
-        with _device_errors("device_communication"):
-            self.actuator.move_joints(joints)
-        return joints
+        grip = self._check_solution(solution)
+        drop = self.config.bin_joints_deg[command.bin_id]
+        observe = self.config.observation_joints_deg
+        upright = lambda pose: (pose[0], 90.0, 90.0, 90.0, 90.0)
+        opened, closed = self.config.gripper_open_deg, self.config.gripper_closed_deg
+        # Same eleven combined six-servo writes as garbage_grap.py in the archive.
+        steps = [
+            (upright(observe), opened, 1000, "approaching"),
+            (upright(grip), opened, 1000, "approaching"),
+            (grip, opened, 1400, "gripping"),
+            (grip, closed, 800, "gripping"),
+            (upright(grip), closed, 1000, "lifting"),
+            (upright(drop), closed, 1000, "transferring"),
+            (drop, closed, 1400, "releasing"),
+            (drop, opened, 800, "releasing"),
+            (upright(drop), opened, 1000, "returning_to_observe"),
+            (upright(observe), opened, 1000, "returning_to_observe"),
+            (observe, opened, 1000, "returning_to_observe"),
+        ]
+        # Validate the entire path before sending any device command.
+        for joints, _, _, _ in steps:
+            self._check_current_joints(joints)
+        for joints, gripper, duration, phase in steps:
+            self._pose(command.command_id, joints, gripper, duration, phase, feedback)
+        return "returning_to_observe"
 
-    def _move_observation(
-        self,
-        command_id: str,
-        feedback: Callable[[MotionStatus], None] | None,
-    ) -> None:
-        phase = "returning_to_observe"
+    def _pose(self, command_id, joints, gripper, duration, phase, feedback):
         self._phase = phase
-        self._emit(feedback, MotionStatus(command_id, MotionState.RUNNING.value, phase=phase))
+        self._emit(feedback, MotionStatus(command_id, "running", phase=phase))
         with _device_errors("device_communication"):
-            self.actuator.move_joints(self.config.observation_joints_deg)
-            actual = self._read_joints()
+            self.actuator.move_pose(joints, gripper, duration)
+        self._verify_pose(joints)
+
+    def _verify_pose(self, expected):
+        actual = self._read_joints()
         self._check_current_joints(actual)
-        if any(
-            abs(actual[index] - expected) > self.config.observation_tolerance_deg
-            for index, expected in enumerate(self.config.observation_joints_deg)
-        ):
-            raise _MotionFailure(
-                "observation_pose_mismatch",
-                "servo readback did not reach the configured observation pose",
-            )
+        if any(abs(a-b) > self.config.observation_tolerance_deg for a,b in zip(actual, expected)):
+            raise _MotionFailure("observation_pose_mismatch", "servo readback did not reach commanded pose")
+
+    def _move_observation(self, command_id, feedback):
+        observe = self.config.observation_joints_deg
+        self._pose(command_id, (observe[0], 90, 90, 90, 90),
+                   self.config.gripper_open_deg, 1000, "returning_to_observe", feedback)
+        self._pose(command_id, observe, self.config.gripper_open_deg,
+                   1000, "returning_to_observe", feedback)
 
     def _set_gripper(self, angle_deg: float) -> None:
         with _device_errors("device_communication"):

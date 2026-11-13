@@ -12,7 +12,7 @@ from rclpy.node import Node
 from rclpy.task import Future
 from std_srvs.srv import Trigger
 
-from .arm_device import ArmLibActuator
+from .arm_device import ArmLibActuator, DryRunActuator
 from .contracts import PointMm, motion_command_from_goal
 from .motion import KinematicsSolution, MotionConfig, MotionExecutor
 
@@ -86,14 +86,16 @@ class MotionActionNode(Node):
                 callback_group=self._motion_group,
             )
         if actuator is None:
-            move_duration = self.declare_parameter("move_duration_ms").value
-            if move_duration is None:
-                raise ValueError(
-                    "move_duration_ms must be supplied by the measured motion configuration"
-                )
-            actuator = ArmLibActuator(
-                move_duration_ms=int(move_duration)
-            )
+            mode = str(self.declare_parameter("execution_mode", "dry-run").value)
+            if mode == "dry-run":
+                actuator = DryRunActuator(config.observation_joints_deg)
+            elif mode == "real":
+                if not self.declare_parameter("measured_config_verified", False).value:
+                    raise ValueError("real mode requires verified current physical configuration")
+                actuator = ArmLibActuator(move_duration_ms=1000)
+            else:
+                raise ValueError("execution_mode must be dry-run or real")
+            self.get_logger().info("execution_mode=" + mode)
         self.motion_executor = MotionExecutor(kinematics, actuator, config)
         self._worker_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sorting-motion")
         self.motion_server = ActionServer(
@@ -177,39 +179,34 @@ class MotionActionNode(Node):
             (float(limits_flat[index]), float(limits_flat[index + 1]))
             for index in range(0, len(limits_flat), 2)
         )
-        def point(name):
-            values = tuple(required(name))
-            if len(values) != 3:
-                raise ValueError(f"{name} must contain x, y and z in millimetres")
-            return PointMm(*(float(value) for value in values))
-
         return MotionConfig(
-            observation_joints_deg=tuple(float(value) for value in observation),
-            bin_points_mm={
-                name: point(f"bin_{name}_mm")
-                for name in ("harmful", "kitchen", "recyclable", "other")
-            },
-            approach_height_mm=float(required("approach_height_mm")),
-            lift_height_mm=float(required("lift_height_mm")),
-            transfer_height_mm=float(required("transfer_height_mm")),
+            observation_joints_deg=tuple(float(v) for v in observation),
+            bin_joints_deg={name: tuple(float(v) for v in required(f"bin_{name}_joints_deg"))
+                            for name in ("harmful", "kitchen", "recyclable", "other")},
             joint_limits_deg=limits,
             observation_tolerance_deg=float(required("observation_tolerance_deg")),
             gripper_open_deg=float(required("gripper_open_deg")),
             gripper_closed_deg=float(required("gripper_closed_deg")),
-            orientation_rpy_rad=tuple(
-                float(value)
-                for value in required("orientation_rpy_rad")
-            ),
+            orientation_rpy_rad=(0.0, 0.0, 0.0),
+            workspace_mm=tuple(float(v) for v in required("workspace_mm")),
+            plane_z_mm=float(required("plane_z_mm")),
+            plane_tolerance_mm=float(required("plane_tolerance_mm")),
         )
+
 
 
 def main(args=None):
     rclpy.init(args=args)
     node = MotionActionNode()
     try:
-        rclpy.spin(node)
+        from rclpy.executors import MultiThreadedExecutor
+        executor = MultiThreadedExecutor(num_threads=3)
+        executor.add_node(node)
+        executor.spin()
     finally:
         node.destroy_node()
+        if "executor" in locals():
+            executor.shutdown()
         rclpy.try_shutdown()
 
 

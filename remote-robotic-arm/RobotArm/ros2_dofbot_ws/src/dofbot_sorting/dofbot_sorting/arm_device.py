@@ -26,6 +26,16 @@ class ArmLibActuator:
         if not math.isfinite(self._gripper_deg):
             raise ValueError("gripper readback must be finite")
 
+    def move_pose(self, joints_deg, gripper_deg, duration_ms):
+        values = tuple(float(v) for v in joints_deg)
+        if (len(values) != 5 or not all(math.isfinite(v) for v in values)
+                or not math.isfinite(gripper_deg) or not 0 <= gripper_deg <= 180
+                or type(duration_ms) is not int or duration_ms <= 0):
+            raise ValueError("invalid combined servo command")
+        self.arm.Arm_serial_servo_write6_array(list(values) + [gripper_deg], duration_ms)
+        time.sleep(duration_ms / 1000.0 + 0.2)
+        self._joints_deg, self._gripper_deg = values, gripper_deg
+
     def move_joints(self, joints_deg: Sequence[float]) -> None:
         values = tuple(float(value) for value in joints_deg)
         if len(values) != 5 or not all(math.isfinite(value) for value in values):
@@ -55,3 +65,18 @@ class ArmLibActuator:
         if len(values) != 5 or not all(math.isfinite(value) for value in values):
             raise ValueError("servo readback must contain five finite pose joints")
         return values
+
+
+class DryRunActuator:
+    """Records targets and echoes them; no physical simulation or real readback."""
+
+    def __init__(self, initial_joints):
+        self.joints = tuple(initial_joints)
+        self.commands = []
+
+    def move_pose(self, joints_deg, gripper_deg, duration_ms):
+        self.commands.append((tuple(joints_deg), gripper_deg, duration_ms))
+        self.joints = tuple(joints_deg)
+
+    def read_joints(self):
+        return self.joints

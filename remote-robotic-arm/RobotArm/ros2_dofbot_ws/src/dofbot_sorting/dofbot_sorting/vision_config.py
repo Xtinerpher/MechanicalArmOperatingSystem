@@ -52,7 +52,8 @@ class VisionConfig:
                 workspace_mm=tuple(data["workspace_mm"]), z_mm=data["z_mm"],
                 unit_scale_to_mm=data["unit_scale_to_mm"],
             )
-            return cls(calibration, raw_size, checked_homography(data["raw_to_image"]),
+            checked_homography(data["raw_to_image"])
+            return cls(calibration, raw_size, np.asarray(data["raw_to_image"], dtype=np.float64),
                        model_size, data["candidate_threshold"], data["nms_iou_threshold"],
                        sha256(content).hexdigest(), data)
         except (KeyError, TypeError, ValueError, AttributeError) as error:
