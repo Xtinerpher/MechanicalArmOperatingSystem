@@ -144,6 +144,7 @@ export interface HistoryPage {
   page_size: number;
 }
 export interface ControlRequest {
+  request_id: string;
   action: "start" | "stop" | "close_review";
   expected_colors: Color[];
   batch_id: string;
@@ -251,6 +252,7 @@ export function controlPayload(
   if (action === "close_review" && !note.trim())
     throw new Error("处理说明不能为空。");
   return {
+    request_id: crypto.randomUUID(),
     action,
     expected_colors: action === "start" ? [...colors] : [],
     batch_id: action === "start" ? "" : batchId,

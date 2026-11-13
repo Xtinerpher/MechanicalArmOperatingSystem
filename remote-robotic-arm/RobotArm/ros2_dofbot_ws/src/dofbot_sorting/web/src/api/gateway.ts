@@ -14,6 +14,9 @@ export interface ConsoleGateway {
   batch(batchId: string): Promise<Batch>;
   control(request: ControlRequest): Promise<ControlResult>;
   heartbeat(batchId: string, sessionId: string): Promise<void>;
+  claim?(): Promise<void>;
+  release?(): Promise<void>;
+  resolve?(request: ControlRequest): Promise<ControlResult>;
 }
 
 export class GatewayError extends Error {

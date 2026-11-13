@@ -329,6 +329,14 @@ export function useConsole(gateway: ConsoleGateway, pollIntervalMs: number) {
   onMounted(async () => {
     acquireLocalControl();
     await refresh();
+    if (gateway.mode === "http" && localControl.value && gateway.claim) {
+      try {
+        await gateway.claim();
+        await refresh();
+      } catch (e) {
+        error.value = (e as Error).message;
+      }
+    }
     if (disposed || suspended) return;
     void refreshRecent();
     pollLoop();
