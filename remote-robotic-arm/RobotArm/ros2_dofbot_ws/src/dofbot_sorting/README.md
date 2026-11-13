@@ -5,6 +5,18 @@ executor for Issue #7. The pure executor validates every kinematics response
 before crossing the injected actuator boundary; the Atlas process loads
 `Arm_Lib` only through the explicit `sorting_motion` entrypoint.
 
+Issue #26 adds the persistent coordinator control/storage boundary and a separate
+FastAPI read-only query/ROS forwarding service. Start with
+`python3 -m dofbot_sorting.backend_cli --help`; full initialization, installation,
+API and Issue #9 integration instructions are in
+[backend-api.md](../../../../../docs/backend-api.md).
+The standalone control service stays unready without verified adapters and never
+dispatches hardware. The in-memory substitutes below remain separate fixtures.
+
+`dofbot_sorting` supplies the no-motion ROS contract harness for Issue #6. It
+uses generated `dofbot_info` types so application clients can be checked before
+camera, inference, kinematics and actuator implementations are available.
+
 ```bash
 # From a workspace built with Humble and sourced install/setup.bash:
 ros2 run dofbot_sorting sorting_smoke

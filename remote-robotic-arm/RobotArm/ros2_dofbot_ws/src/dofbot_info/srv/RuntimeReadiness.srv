@@ -1,0 +1,5 @@
+---
+bool ready
+string checked_at
+DeviceReadiness[] devices
+string[] placement_instructions

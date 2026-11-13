@@ -24,6 +24,11 @@
 /.aws/
 /artifacts/
 /dist/
+# Backend runtime evidence belongs outside source control.
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite.writer.lock
 *.pem
 *.key
 

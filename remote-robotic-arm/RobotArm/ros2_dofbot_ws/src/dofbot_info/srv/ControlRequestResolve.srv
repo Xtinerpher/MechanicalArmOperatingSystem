@@ -1,0 +1,17 @@
+# Exact original control content. This never resubmits an accepted action.
+string action
+string[] expected_colors
+string batch_id
+string session_id
+string review_note
+string request_id
+---
+bool found
+string request_id
+string resolution
+string action
+bool accepted
+string batch_id
+string state
+string reason
+string error_code

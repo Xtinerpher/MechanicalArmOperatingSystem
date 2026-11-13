@@ -1,4 +1,5 @@
 # Only a real browser heartbeat may cause this request. The Web server must not renew it.
+# Empty batch_id renews an idle controller lease; otherwise match the current open batch.
 string batch_id
 string session_id
 ---
