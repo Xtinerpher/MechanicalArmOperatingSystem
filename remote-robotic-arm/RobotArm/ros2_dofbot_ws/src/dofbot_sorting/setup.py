@@ -1,4 +1,5 @@
 from setuptools import find_packages, setup
+from glob import glob
 
 
 package_name = "dofbot_sorting"
@@ -9,7 +10,8 @@ setup(
     packages=find_packages(exclude=["test"]),
     data_files=[
         ("share/ament_index/resource_index/packages", ["resource/" + package_name]),
-        ("share/" + package_name, ["package.xml", "README.md"]),
+        ("share/" + package_name, ["package.xml", "README.md", "VISION.md"]),
+        ("share/" + package_name + "/config", glob("config/*.json")),
     ],
     install_requires=["setuptools"],
     zip_safe=True,
@@ -22,6 +24,8 @@ setup(
             "sorting_substitute = dofbot_sorting.ros_substitute:main",
             "sorting_smoke = dofbot_sorting.ros_smoke:main",
             "sorting_motion = dofbot_sorting.ros_motion:main",
+            "sorting_vision = dofbot_sorting.ros_vision:main",
+            "sorting_vision_check = dofbot_sorting.vision_check:main",
         ],
     },
 )

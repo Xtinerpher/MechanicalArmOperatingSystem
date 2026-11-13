@@ -41,11 +41,17 @@ class RosRuntimeTests(unittest.TestCase):
         self.client.close()
         stopped = Event()
         self.server.stop().add_done_callback(lambda _: stopped.set())
-        self.assertTrue(stopped.wait(timeout=1.0), "pending requests did not stop")
-        self.assertTrue(self.executor.shutdown(timeout_sec=5), "executor cleanup timed out")
-        self.thread.join(timeout=5)
-        self.server.destroy_node()
-        self.context.shutdown()
+        try:
+            self.assertTrue(stopped.wait(timeout=1.0), "pending requests did not stop")
+        finally:
+            # A failed stop assertion must not leave callbacks or executor threads alive.
+            self.executor.wake()
+            stopped.wait(timeout=1.0)
+            executor_stopped = self.executor.shutdown(timeout_sec=5)
+            self.thread.join(timeout=5)
+            self.server.destroy_node()
+            self.context.shutdown()
+        self.assertTrue(executor_stopped, "executor cleanup timed out")
         self.assertFalse(self.thread.is_alive(), "substitute executor did not stop")
 
     def test_observe_uses_generated_action_and_returns_correlated_feedback(self):
@@ -625,8 +631,14 @@ class RosRuntimeTests(unittest.TestCase):
         )
         self.assertEqual(result.state, "unknown")
         stopped = Event()
-        self.server.stop().add_done_callback(lambda _: stopped.set())
+        future = self.server.stop()
+        future.add_done_callback(lambda _: stopped.set())
         self.assertTrue(stopped.wait(timeout=1.0), "pending requests did not stop")
+        self.assertTrue(future.done())
+        self.assertIsNone(future.exception())
+        stopped_again = Event()
+        self.server.stop().add_done_callback(lambda _: stopped_again.set())
+        self.assertTrue(stopped_again.wait(timeout=1.0), "repeated stop did not complete")
 
     def test_review_close_requires_note_and_retains_it_in_query(self):
         from dofbot_info.srv import BatchControl, BatchStatus
