@@ -1,148 +1,56 @@
-# Sorting application contracts and substitutes
+# 分拣应用
 
-`dofbot_sorting` supplies the ROS contract harness and known-coordinate motion
-executor for Issue #7. The pure executor validates every kinematics response
-before crossing the injected actuator boundary; the Atlas process loads
-`Arm_Lib` only through the explicit `sorting_motion` entrypoint.
+本包包含扫描、平面定位、本地关节动作策略、完整批次协调、存储和网页。正式接口归 `dofbot_info`，数学服务归 `dofbot_moveit`。在线运行集中 Atlas；网页不能直接控制舵机。运行命令、配置字段及来源见 [项目整合与运行](../../../../../docs/project-integration.md)。
 
-Issue #26 adds the persistent coordinator control/storage boundary and a separate
-FastAPI read-only query/ROS forwarding service. Start with
-`python3 -m dofbot_sorting.backend_cli --help`; full initialization, installation,
-API and Issue #9 integration instructions are in
-[backend-api.md](../../../../../docs/backend-api.md).
-The standalone control service stays unready without verified adapters and never
-dispatches hardware. The in-memory substitutes below remain separate fixtures.
+## 运行边界
 
-`dofbot_sorting` supplies the no-motion ROS contract harness for Issue #6. It
-uses generated `dofbot_info` types so application clients can be checked before
-camera, inference, kinematics and actuator implementations are available.
+- `sorting_software`：真实 FastAPI、Vue、临时 SQLite 和协调器，像素、预测、IK 与回读为替身；不依赖 ROS，不导入 Arm_Lib。
+- `sorting_coordinator`：唯一 Store 写入进程，使用真实 ROS Scan/Motion 与无运动探针；同库第二进程被写锁拒绝。
+- `sorting_vision`：独占相机，先透视校正后推理，保存原图、校正标注图和 scan.json；不调舵机。
+- `sorting_motion --config ... --mode dry-run`：默认只记录并回显关节；真实模式要求显式 real 与 measured/verified 配置。
+- `sorting_backend serve`：单 worker，数据库只读，控制经 ROS 转发；稳定签名环境变量、同源地址和静态目录见 [后端说明](../../../../../docs/backend-api.md)。
+- `sorting_backend coordinator`：只提供未就绪的控制/存储端点，不执行完整批次；不与完整协调器同时启动。
 
-```bash
-# From a workspace built with Humble and sourced install/setup.bash:
-ros2 run dofbot_sorting sorting_smoke
-# Keep the substitute endpoints running for manual ROS calls:
-ros2 run dofbot_sorting sorting_substitute
-ros2 action send_goal /sorting/motion dofbot_info/action/Motion \
-  '{command_id: observe-1, action: observe}' --feedback
-ros2 service call /sorting/scan dofbot_info/srv/Scan \
-  '{batch_id: batch-1, scan_id: scan-1}'
-```
+## 处理过程
 
-The no-motion substitute remains safe for CI. On Atlas, provide measured
-parameters for the observation pose, bin points, heights, joint limits,
-gripper angles and orientation, then run:
+启动预存全部目标。每件观察、拍照、归档、核对摘要与空间、定位，再持久化发送并抓放。下一件重新观察和拍摄。漏检、同色歧义、低分或局部定位错误最多专门复查一次；全局故障或不明动作转 needs_review。停止关闭新目标调度，已提交动作等待终态；重启不重放未决指令。
 
-```bash
-ros2 run dofbot_sorting sorting_motion --ros-args \
-  --params-file /path/to/measured-motion.yaml
-```
+本地普通 IK 每次抓取仅求解一次，tar_z=0 表示平面求解模式，公共 pick_mm.z 保留基座物理高度。观察两步、抓放十一步联合六舵机指令，保留本地桶位、夹爪和持续时间，每步增加姿态回读检查。示教参数历史快照在 `config/local-source.json`，不能直接用于现场运行。
 
-The YAML must supply `observation_joints_deg`, `joint_limits_deg`, each
-`bin_<id>_mm` point, the three measured heights, gripper angles,
-`observation_tolerance_deg`, `orientation_rpy_rad` and `move_duration_ms`. The
-node has no safe hardware defaults. `observe` moves to the configured pose and
-verifies servo readback after the motion interval. Every Arm_Lib pose or
-gripper write waits `move_duration_ms` in the execution worker before the next
-write or observation readback; the ROS executor remains available for stop
-requests. This waits the commanded interval and does not independently prove
-physical arrival. `sort` executes approaching,
-gripping, lifting, transferring, releasing and returning-to-observe. A
-kinematics timeout, device communication error or invalid readback is reported
-as `unknown` when execution state cannot be established, and is never retried.
-The motion node defaults to the root `/kinematics` service exposed by
-`dofbot_moveit`; set `kinematics_service:=/sorting/kinematics` when using the
-substitute endpoint. The course service retains its legacy tool-offset
-compensation for targets below 0.2 m, so those heights and orientations require
-G1/G2 measurement before physical use.
+导入纯模块不连接设备。真实驱动只在显式运动入口加载，真实命令会移动机械臂；dry-run 回显不是物理仿真。当前未执行实体动作。`completed` 只表示序列结束，投放是否正确由现场核验。
 
-Set the client's motion timeout to cover the complete measured sequence and
-kinematics/communication overhead. A sort sends nine timed servo-array writes,
-including gripper commands: at 700 ms each, the motion intervals alone total
-6.3 seconds, exceeding `SortingClient.motion()`'s default five-second timeout.
+## ROS 接口
 
-From the repository root, run `bash scripts/ci/run_ros.sh` for the pinned Humble
-Docker build, package tests and installed process smoke. It builds only
-`dofbot_info` and `dofbot_sorting`; model display uses course resources without
-loading the ARM64 library. Tests run with network access disabled and a cached
-ROS XML schema. Package and ROS logs are saved under ignored `artifacts/ros/`.
+以下除数学服务外均在 `/sorting` 下：
 
-For the pure Python boundary without ROS:
-
-```bash
-PYTHONPATH=remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_sorting \
-  python3 -m dofbot_sorting --outcome timeout
-```
-
-The ROS client is sequential and owns its node/executor. Call `close()` after
-use. Service discovery failure raises `ServiceUnavailable`; an accepted request
-whose result is late raises `RequestTimeout`. Neither causes automatic replay.
-The motion client returns typed `failed/service_unavailable` or `unknown/timeout`
-statuses. Invalid terminal responses, including uncorrelated or empty results
-after a peer callback fails, become `unknown/invalid_result` with the requested
-command id. A motion timeout, unknown result or invalid terminal response locks
-motion admission for that client. Later motion calls, including retries with the
-same id, return `failed/review_required` without sending a goal. A timeout also
-releases pending ActionClient requests; this cleanup does not reopen admission,
-cancel the remote goal or replay it. Status and control calls remain available.
-The latch has no automatic reset. Callers must retain the unresolved result for
-human review across client or process replacement; creating another client does
-not establish the device state. Persistent batch recovery belongs to Issue #9.
-Action cancellation is rejected: it is not a physical emergency stop.
-
-`SubstituteSortingNode` accepts configured motion outcomes, per-id service/action
-delays and initial review batches. ROS timers provide delays while callbacks can
-still answer state queries. The standalone process settles pending requests on
-SIGINT/SIGTERM before closing DDS. Embedded callers must wait for the future from
-`node.stop()` while its executor still runs, then shut the executor down.
-Batch records and command deduplication are held only
-in memory. This harness does not coordinate scans and motion, enforce browser
-expiry, recover after restart, or persist records; those are Issue #9 work.
-Image references beginning with `substitute://` identify fixtures, not saved
-image evidence. `completed` is a simulated control result, never physical placement.
-
-## Vision implementation (#8)
-
-`sorting_vision` provides fresh capture, YOLOv5s preprocessing/postprocessing and
-PNG evidence through the same `Scan` contract. `sorting_vision_check` runs that
-pipeline on a fixed image with either a model or fixture predictions. See
-[VISION.md](VISION.md) for runnable commands, the exact tensor/calibration
-contract, resource retrieval and pending Atlas acceptance. The caller must first
-confirm the calibrated observing pose by readback; the vision node has no motor
-access. Run it separately from the substitute endpoint.
-
-## Wire contract
-
-| Endpoint under `/sorting` | Generated type | Meaning |
+| 名称 | 类型 | 职责 |
 | --- | --- | --- |
-| `scan` | `Scan` Service | Batch/scan ids, candidate list, scan outcome and image references |
-| `motion` | `Motion` Action | Unique command id, `observe` or `sort`, feedback and terminal status |
-| `motion_stop` | `std_srvs/Trigger` Service | Close admission for later motion goals; does not cancel or interrupt the active goal |
-| `kinematics` | `Kinemarics` Service | Substitute for the course `trial_service`; metres in, checked servo degrees out |
-| `batch_control` | `BatchControl` Service | `start`, `stop`, `close_review`, session and review note |
-| `batch_status` | `BatchStatus` Service | Query id; empty id selects the latest batch; `found=false` means absent |
-| `session_heartbeat` | `SessionHeartbeat` Service | Forward a real browser heartbeat for a batch/session pair |
+| scan | Scan | 扫描候选、空间、模型和文件引用 |
+| motion | Motion Action | observe/sort、反馈和终态 |
+| vision_ready / motion_ready | std_srvs/Trigger | 实际取流推理或关节回读，以及配置摘要和模式 |
+| motion_stop | std_srvs/Trigger | 关闭后续动作准入，不中断当前路径，不是急停 |
+| batch_control / batch_status | BatchControl / BatchStatus | 批次控制及状态 |
+| control_session / session_heartbeat | ControlSession / SessionHeartbeat | 页面身份、控制权及真实心跳 |
+| control_request_status / control_request_resolve | ControlRequestStatus / ControlRequestResolve | 原请求查询与收敛 |
+| runtime_readiness | RuntimeReadiness | 五项就绪证据 |
+| /kinematics | Kinemarics | 本地 trial_service 显式 remap；米输入、舵机度输出 |
 
-`Detection.bbox_px` is `[left, top, right, bottom]` with the right/bottom excluded,
-in the named calibration image space. Colors are `red`, `green`, `blue`, `yellow`;
-scores are in `[0,1]`. Scan outcomes are `OK`, `CAPTURE_ERROR`, `INFERENCE_ERROR`,
-`IMAGE_SAVE_ERROR`. Empty detection lists are valid and do not finish a batch.
+生成接口全部重建，不能混用旧版本。ROS pick_mm 使用最多一个 PointMm 的序列：observe 为 []，sort 为单个基座毫米点。桶标识固定 harmful/kitchen/recyclable/other。扫描状态固定四态，空候选不是批次完成。框为校正图整数半开区间，原图与标注图分别保留空间，详见 [扫描契约](../../../../../docs/vision-scan-contract.md)。
 
-ROS represents optional `pick_mm` as a bounded sequence: `[]` for `observe`, one
-`PointMm` for `sort`. Coordinates are base-frame millimetres; they are not ROS
-geometry metres. Sort bins are `harmful`, `kitchen`, `recyclable`, `other`.
-Action states are `accepted`, `running`, `completed`, `failed`, `unknown`;
-failures/unknown results carry reasons. Phase names are `approaching`, `gripping`,
-`lifting`, `transferring`, `releasing`, `returning_to_observe`.
+## 无运动检查
 
-Batch states are `running`, `stopping`, `completed`, `completed_with_skips`,
-`stopped`, `needs_review`. Target states in `BatchEvent` are `pending`,
-`processing`, `completed`, `failed`, `skipped`, `unknown`. Event scope is `batch`
-or `target`; target events require `target_id`. Event times are timezone-aware
-ISO 8601 strings. The id and reason rules are defined in the main Spec.
+已构建并加载 Humble 环境时：
 
-All nodes using the extended `Kinemarics` service must rebuild together. Its new
-`joints` array has five pose joints in servo degrees; gripper control is separate.
-The default `success=false` prevents old servers from claiming a checked solution.
-The course server populates `success/reason/joints` and retains the historical
-`trial_service` alias. The application calls the checked `kinematics` service
-via ROS and has no dependency on the native library.
+```bash
+ros2 run dofbot_sorting sorting_smoke
+```
+
+独立契约替身用于消息往返，不包含持久化闭环，也不能代替真实设备：
+
+```bash
+ros2 run dofbot_sorting sorting_substitute
+```
+
+不要在正式节点同一命名空间同时启动替身。Action 取消被拒绝，客户端超时不重发；unknown 后检查并重启，不自动清除门禁。
+
+源码 Python 回归与真实网页软件闭环见 [运行文档](../../../../../docs/project-integration.md)，OM 与相机说明见 [VISION.md](VISION.md)，前端构建见 [web/README.md](web/README.md)。本轮软件证据不替代 Humble/Atlas 构建、模型输出比较和现场分拣。

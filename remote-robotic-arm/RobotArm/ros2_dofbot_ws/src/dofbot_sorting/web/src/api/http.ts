@@ -76,44 +76,39 @@ export function parseConfig(value: unknown, origin: string): HttpConfig {
 
 export class HttpGateway implements ConsoleGateway {
   readonly mode = "http";
+  private token: string | null = null;
+  private sid = "";
+  private identity: Promise<string> | null = null;
+  private origin: string;
+
   constructor(
     private config: HttpConfig,
     private fetcher: typeof fetch = (...args) => fetch(...args),
   ) {
     if (!config.routes) throw new GatewayError("接口尚未配置。");
+    this.origin = new URL(config.routes.snapshot).origin;
+    try {
+      if (
+        (typeof navigator !== "undefined" && navigator.locks) ||
+        sessionStorage.getItem("sorting-pending-control")
+      )
+        this.token = sessionStorage.getItem("sorting-page-token");
+    } catch {
+      /* credentials remain in memory */
+    }
   }
-  private credential(): string | null {
-    try { return sessionStorage.getItem("sorting-page-token"); } catch { return null; }
-  }
-  private setCredential(sid: string, token: string) {
-    try { sessionStorage.setItem("sorting-control-session", sid); sessionStorage.setItem("sorting-page-token", token); } catch { /* server remains authoritative */ }
-  }
-  private async bootstrap() {
-    const token = this.credential();
-    const response = await this.fetcher(new URL("/api/v1/session", location.origin).href, {
-      headers: token ? { Authorization: `Bearer ${token}`, Accept: "application/json" } : { Accept: "application/json" },
-      credentials: "same-origin", cache: "no-store",
-    });
-    if (!response.ok) throw new GatewayError("无法建立页面身份。");
-    const data = await response.json() as Record<string, unknown>;
-    const session = (data.session && typeof data.session === "object" ? data.session : {}) as Record<string, unknown>;
-    const sid = typeof session.session_id === "string" ? session.session_id : "";
-    const pageToken = typeof data.page_token === "string" ? data.page_token : token || "";
-    if (!sid || !pageToken) throw new GatewayError("页面身份响应缺少凭据。");
-    this.setCredential(sid, pageToken);
-    return sid;
-  }
+
   private async request<T>(
-    route: keyof NonNullable<HttpConfig["routes"]>,
+    path: string,
     decode: (value: unknown) => T,
     options: {
       body?: unknown;
       query?: Record<string, string>;
-      sessionId?: string | null;
       mutation?: boolean;
+      allowRefusal?: boolean;
     } = {},
   ): Promise<T> {
-    const url = new URL(this.config.routes![route]);
+    const url = new URL(sameOriginUrl(path, this.origin));
     for (const [key, value] of Object.entries(options.query || {}))
       if (value) url.searchParams.set(key, value);
     const controller = new AbortController();
@@ -130,13 +125,10 @@ export class HttpGateway implements ConsoleGateway {
         signal: controller.signal,
         headers: {
           Accept: "application/json",
+          ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
           ...(options.body === undefined
             ? {}
             : { "Content-Type": "application/json" }),
-          ...(options.sessionId
-            ? { "X-Control-Session": options.sessionId }
-            : {}),
-          ...(this.credential() ? { Authorization: `Bearer ${this.credential()}` } : {}),
         },
         ...(options.body === undefined
           ? {}
@@ -149,13 +141,12 @@ export class HttpGateway implements ConsoleGateway {
       )
         throw new GatewayError("接口返回了非 JSON 内容。");
       const data: unknown = await response.json();
-      // 只有可解析的明确拒绝，才可证明此控制请求未被接受。
-      if (route === "control" && !response.ok) {
-        const result = decodeControl(data);
-        if (!result.accepted) return result as T;
-      }
-      if (!response.ok)
-        throw new GatewayError(`服务请求失败（${response.status}）。`);
+      if (!response.ok && !(options.allowRefusal && response.status === 409))
+        throw new GatewayError(
+          `服务请求失败（${response.status}）。`,
+          false,
+          response.status,
+        );
       return decode(data);
     } catch (error) {
       const message = controller.signal.aborted
@@ -166,16 +157,63 @@ export class HttpGateway implements ConsoleGateway {
       throw new GatewayError(
         options.mutation ? `${message}控制结果待核对，请勿重复提交。` : message,
         !!options.mutation,
+        error instanceof GatewayError ? error.status : undefined,
       );
     } finally {
       clearTimeout(timer);
     }
   }
-  snapshot(sessionId: string | null) {
-    return this.bootstrap().then((sid) => this.request("snapshot", decodeSnapshot, { sessionId: sid }));
+
+  private async bootstrap(): Promise<string> {
+    if (this.sid) return this.sid;
+    if (this.identity) return this.identity;
+    this.identity = this.request("/api/v1/session", (value) => {
+      const data = value as {
+        session?: { session_id?: unknown };
+        page_token?: unknown;
+      };
+      if (
+        typeof data?.session?.session_id !== "string" ||
+        !data.session.session_id
+      )
+        throw new GatewayError("页面身份响应无效。");
+      if (typeof data.page_token === "string") this.token = data.page_token;
+      if (!this.token) throw new GatewayError("页面身份缺少凭据。");
+      this.sid = data.session.session_id;
+      try {
+        sessionStorage.setItem("sorting-page-token", this.token);
+        sessionStorage.setItem("sorting-control-session", this.sid);
+      } catch {
+        /* page memory retains credentials */
+      }
+      return this.sid;
+    }).finally(() => {
+      this.identity = null;
+    });
+    return this.identity;
+  }
+
+  async snapshot(_sessionId: string | null) {
+    try {
+      await this.bootstrap();
+      return await this.request(this.config.routes!.snapshot, decodeSnapshot);
+    } catch (error) {
+      let pending = true;
+      try {
+        pending = !!sessionStorage.getItem("sorting-pending-control");
+      } catch {
+        /* Retain identity when pending state cannot be checked. */
+      }
+      if (!(error instanceof GatewayError) || error.status !== 403 || pending)
+        throw error;
+      this.sid = "";
+      this.token = null;
+      await this.bootstrap();
+      return this.request(this.config.routes!.snapshot, decodeSnapshot);
+    }
   }
   history(query: HistoryQuery) {
-    return this.request("history", decodeHistory, {
+    return this.request(this.config.routes!.history, decodeHistory, {
       query: {
         search: query.search.trim(),
         from: query.from,
@@ -188,7 +226,7 @@ export class HttpGateway implements ConsoleGateway {
     });
   }
   async batch(batchId: string) {
-    const batch = await this.request("batch", decodeBatch, {
+    const batch = await this.request(this.config.routes!.batch, decodeBatch, {
       query: { batch_id: batchId },
     });
     if (batch.batch_id !== batchId)
@@ -196,23 +234,90 @@ export class HttpGateway implements ConsoleGateway {
     return batch;
   }
   control(request: ControlRequest) {
-    return this.request("control", decodeControl, {
+    return this.request(
+      this.config.routes!.control,
+      (value) => {
+        if (
+          (value as { request_id?: unknown })?.request_id !== request.request_id
+        )
+          throw new GatewayError("控制回执编号不一致。");
+        return decodeControl(value);
+      },
+      { body: request, mutation: true, allowRefusal: true },
+    );
+  }
+  async claim() {
+    if (typeof navigator !== "undefined" && !navigator.locks) {
+      this.sid = "";
+      this.token = null;
+    }
+    await this.bootstrap();
+    try {
+      await this.request("/api/v1/session/claim", decodeHeartbeat, {
+        body: {},
+        allowRefusal: true,
+      });
+    } catch (error) {
+      if (
+        !(error instanceof Error) ||
+        !error.message.includes("page identity expired")
+      )
+        throw error;
+      this.sid = "";
+      this.token = null;
+      await this.bootstrap();
+      await this.request("/api/v1/session/claim", decodeHeartbeat, {
+        body: {},
+        allowRefusal: true,
+      });
+    }
+  }
+  async release() {
+    await this.bootstrap();
+    await this.request("/api/v1/session/release", decodeHeartbeat, {
+      body: {},
+      allowRefusal: true,
+    });
+  }
+  async resolve(request: ControlRequest) {
+    await this.bootstrap();
+    const decodeDecision = (value: unknown) => {
+      const x = value as {
+        request_id?: unknown;
+        resolution?: unknown;
+        result?: unknown;
+      };
+      if (
+        x?.request_id !== request.request_id ||
+        !["accepted", "rejected", "not_found"].includes(String(x.resolution))
+      )
+        throw new GatewayError("控制结果仍待核对。", true);
+      if (x.resolution === "not_found") return null;
+      if (
+        (x.result as { request_id?: unknown })?.request_id !==
+        request.request_id
+      )
+        throw new GatewayError("控制回执编号不一致。", true);
+      const result = decodeControl(x.result);
+      if (result.accepted !== (x.resolution === "accepted"))
+        throw new GatewayError("控制结果仍待核对。", true);
+      return result;
+    };
+    const path = `/api/v1/control-requests/${encodeURIComponent(request.request_id)}`;
+    const known = await this.request(path, decodeDecision);
+    if (known) return known;
+    // Resolve blocks late acceptance; it never submits the original action again.
+    const resolved = await this.request(path + "/resolve", decodeDecision, {
       body: request,
       mutation: true,
     });
-  }
-  async claim() { const sid = await this.bootstrap(); await this.requestPath(`/api/v1/session/claim`, sid); }
-  async release() { const sid = await this.bootstrap(); await this.requestPath(`/api/v1/session/release`, sid); }
-  async resolve(request: ControlRequest) { return this.requestPath(`/api/v1/control-requests/${request.request_id}/resolve`, request.session_id, request, true); }
-  private async requestPath(path: string, sessionId: string, body?: unknown, decodeResult = false): Promise<any> {
-    const response = await this.fetcher(new URL(path, location.origin).href, { method: body ? "POST" : "POST", credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: `Bearer ${this.credential()}`, Origin: location.origin }, ...(body ? { body: JSON.stringify(body) } : {}) });
-    const data = await response.json();
-    if (!response.ok && !decodeResult) throw new GatewayError("控制权请求未被接受。");
-    return decodeResult ? decodeControl(data) : undefined;
+    if (!resolved) throw new GatewayError("控制结果仍待核对。", true);
+    return resolved;
   }
   async heartbeat(batchId: string, sessionId: string) {
-    await this.request("heartbeat", decodeHeartbeat, {
+    await this.request(this.config.routes!.heartbeat, decodeHeartbeat, {
       body: { batch_id: batchId, session_id: sessionId },
+      allowRefusal: true,
     });
   }
 }

@@ -37,13 +37,9 @@ npx --yes --package node@22.16.0 --package npm@10.9.2 -c "npm run preview -- --p
 - 按 `scan_id` 查看同次原图与标注图。真实图片仅从同源读取，检查媒体格式、解码与尺寸；读取失败显示错误，不用其他图冒充。
 - 三维切换只在主监控出现，最近批次和历史详情仅查看扫描图像；缺少真实关节数据时仅显示“暂无关节数据”。只读回读扩展类型为 `JointReadback`，本轮不绘制机械臂、不采集关节。
 
-仓库尚未提供冻结的 HTTP 路径、完整状态和会话查询。`src/domain.ts` 是前端消费模型，`src/api/gateway.ts` 是接入边界，详细要求见 [前端 HTTP 接入说明](../../../../../../docs/frontend-http-adapter.md)。这些类型和可配置请求映射是本轮待对接方案，不是已接受的公共 ROS 或后端接口。
+正式页面已接入 `/api/v1`，默认配置包含 snapshot、history、batch、control、heartbeat 五条同源路径。初始只读，用户申请控制权；凭据、request_id、原请求核对、心跳与页面生命周期见 [HTTP 接入说明](../../../../../../docs/frontend-http-adapter.md)。仅预览静态页面不能提供 API，完整软件服务见 [项目整合与运行](../../../../../../docs/project-integration.md)。
 
-在后端实现并核对契约前，保留 `public/console-config.json` 的 `routes: null`。确认后配置五个同源路径：`snapshot`、`history`、`batch`、`control`、`heartbeat`。生产构建会把配置复制到 `dist/console-config.json`，部署也可按后端实际映射替换此静态文件；配置不放凭据。设备就绪、批次与控制权始终由服务端核验。
-
-控制请求不自动重发。结果未知时禁用进一步控制，并用 sessionStorage 保留待核对标记，刷新后也不会重放。收到明确接受结果仍等待对应服务端批次状态；没有请求关联机制时，未知控制结果不能靠一次“最新批次”查询自动解除。现场核对与后端补齐关联机制后才可恢复。
-
-浏览器 Web Locks 只防止同源标签重复控制与续期，不替代服务端授权。只有取得本地锁且服务端确认控制身份、会话未过期的页面才发心跳；不支持 Web Locks 时保持只读。页面退出、进入往返缓存和组件卸载时清理调度与锁。心跳窗口由后端确认配置，前端不推定设备停止时间。
+页面保存完整原请求，超时后查询或收敛，不重发启动。Web Locks 防复制标签页重复控制；普通 HTTP 局域网页面使用独立身份、显式申请控制权。协调器始终核对真正归属。退出时清理调度和锁；只读不续租，空闲控制页续租。
 
 ## 验证
 
@@ -53,20 +49,13 @@ npm run typecheck
 npm run build
 ```
 
-已安装 Playwright CLI 的环境可对实际生产构建执行浏览器检查，预先启动上面的 4173 本机服务：
+真实前后端验证：先按整合文档启动 `sorting_software`，再打开其页面并运行 `scripts/verify-integration.js`。脚本会向真实 FastAPI 提交一次启动，故意丢弃响应，再检查原请求查询、四件完成、两幅 PNG 和数据库历史。仅用于受控替身服务，不在真实设备执行。
 
 ```bash
-npx --yes --package @playwright/cli playwright-cli -s=sorting-web open "http://127.0.0.1:4173/?demo=1" --headed
-npx --yes --package @playwright/cli playwright-cli -s=sorting-web run-code --filename=scripts/verify-demo.js
-npx --yes --package @playwright/cli playwright-cli -s=sorting-web run-code --filename=scripts/verify-http.js
+npx --yes --package @playwright/cli playwright-cli -s=integration open http://127.0.0.1:8765/
+npx --yes --package @playwright/cli playwright-cli -s=integration run-code --filename=scripts/verify-integration.js
 ```
 
-检查日志和截图写在本目录 `output/playwright/`，它们不提交 Git。构建结果为 `dist/`，依赖为 `node_modules/`，均已忽略；源码与 `package-lock.json` 纳入版本管理。
+日志及截图保存至运行命令所在目录的 `output/playwright/`。dist、node_modules 和本目录 output 不入 Git。当前测试与证据见 [整合验证记录](../../../../../../docs/test-records/2026-11-13-project-integration.md)。旧 verify-http.js 使用旧版固定响应，保留其历史来源，当前协议以新真实软件检查为准。verify-demo.js 用于独立演示。
 
-两份浏览器脚本依次运行，不共用同一会话并发执行。HTTP 脚本仅拦截并提供固定响应，检查真实构建页面的请求、会话、超时和图片处理，不是 FastAPI 或设备联调。验证记录见 [2026-11-05 检查记录](../../../../../../docs/test-records/2026-11-05-web-console.md)。
-
-当前 19 项单元检查、87 项演示浏览器检查和 33 项 HTTP 浏览器拦截检查通过。阶段检查同时验证实际动画运行、阶段过渡、停止静止和减少动态效果，窗口检查覆盖六种宽度及滚动条出现临界点的布局稳定性。
-
-本轮未实现 FastAPI/ROS 桥接、SQLite 查询、真实会话关联或 Atlas 静态资源安装；未修改 CI/CD，现有 CI 未自动执行此前端构建。生产部署、候选来源与静态产物安装仍按团队 G4 任务推进。Node 仅用于开发与构建，Atlas 最终运行 FastAPI 和静态产物。停止本机预览服务即可结束本地运行；未创建或修改设备数据，没有实体动作需要回退。
-
-进度区域只保留细线、四个阶段和动画，不显示“处理进度”、已结束数量或待核对汇总标签；数量仍在结果表和可访问说明中提供。
+本轮没有 Atlas、ROS 或实体动作验证。Node 用于开发和构建，Atlas 只需 FastAPI 与构建后的静态资源。CI/CD 未修改；完整前端与整合门禁仍需另行接入。

@@ -1,23 +1,24 @@
 # MechanicalArmOperatingSystem
-基于计算机视觉的智能机械臂垃圾分拣与管理系统
 
-项目面向 Atlas 上的视觉识别、机械臂分拣与任务记录；需求与验收见
-[需求报告](docs/需求报告.md)，当前设计见 [概要设计](docs/概要设计.md)。
+基于计算机视觉的智能机械臂垃圾分拣与管理系统。在线目标平台为 Atlas，电脑通过浏览器操作。需求与课程验收见 [需求报告](docs/需求报告.md)，架构依据见 [ADR-0001](docs/adr/0001-atlas-runtime-and-task-state.md)。
 
-视觉与定位对接见 [视觉扫描接口契约](docs/vision-scan-contract.md)：沿用 Scan 服务，框与标注图采用透视校正空间。既有离线视觉、训练和独立 Atlas 推理成果见 [视觉模块说明](vision/README.md)；它们尚未接入正式 ROS 扫描服务。模型、数据和环境另行提供，不提交 Git。
+本地整合分支为 `codex/project-integration`。已接通扫描、校正像素定位、本地示教动作策略、批次协调、FastAPI、SQLite 和 Vue 页面；真实前后端已通过设备替身的软件闭环。Atlas 构建、真实相机/OM、原生 IK 和实体抓放未验证，不能据此声称课程验收完成。
 
-Web 后端、SQLite 初始化、HTTP 接口及协调器接入见
-[后端联调说明](docs/backend-api.md)。当前独立控制服务默认未就绪，不执行硬件动作。
+运行入口见 [项目整合与运行](docs/project-integration.md)：包含 Windows/Linux 软件环境、页面构建、临时库启动、配置格式和 Atlas 无实体运动的下一层命令。本轮不推送、不修改已有库或 CI/CD、不执行设备动作。动作完成不代表实际正确投放。
 
-浅色 Vue 工作台见 [前端运行说明](remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_sorting/web/README.md)，包含识别画面、批次控制、设备详情和历史查询。当前可运行独立演示；真实 HTTP 路径与服务端聚合仍待对接，默认入口禁止控制。接口来源与冲突见 [接口核对](docs/frontend-interface-review.md)，用户故事覆盖见 [覆盖清单](docs/frontend-user-story-coverage.md)，接入方案见 [HTTP 接入说明](docs/frontend-http-adapter.md)。
+- [扫描契约](docs/vision-scan-contract.md)：原图独立保存，框及标注图使用透视校正空间。
+- [本地核心来源](docs/local-core-integration.md)：压缩包摘要、公式、普通 IK 和关节序列对照。
+- [应用说明](remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_sorting/README.md)：模块、入口、ROS 接口与执行边界。
+- [后端接口](docs/backend-api.md)、[前端协议](docs/frontend-http-adapter.md)、[前端构建](remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_sorting/web/README.md)。
+- [离线视觉](vision/README.md)：数据、训练及独立推理资产；模型、数据和环境不入 Git。
+- [整合验证记录](docs/test-records/2026-11-13-project-integration.md)：实际结果与未验证事项。
+- [工作流搭建与使用](docs/workflow-setup.md)、[仓库规则](AGENTS.md)。
 
-先运行不依赖设备的工作流检查：
+源码检查不连接设备：
 
 ```bash
-python3 scripts/ci/fast_checks.py
-python3 -m unittest discover -s tests -v
+python scripts/ci/fast_checks.py
+python -m unittest discover -s tests -p test_backend.py -v
 ```
 
-本地检查需要 Python 3.10+、PyYAML 和 Bash；CI 另运行 ShellCheck。
-ROS/Atlas 与真实动作分别验证。安装、GitHub 启用、源码交付和回滚步骤见
-[工作流搭建与使用](docs/workflow-setup.md)，贡献规则见 [AGENTS.md](AGENTS.md)。
+需要 Python 3.10+、对应测试依赖；静态 shell 检查需要 Bash。完整工作流测试依赖 Linux，软件整合的依赖及命令见运行文档。默认动作模式为 dry-run，真实模式需已核验配置与另行现场授权。

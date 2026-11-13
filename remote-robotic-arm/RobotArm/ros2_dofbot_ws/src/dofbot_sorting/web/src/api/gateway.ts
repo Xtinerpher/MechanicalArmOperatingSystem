@@ -23,6 +23,7 @@ export class GatewayError extends Error {
   constructor(
     message: string,
     public readonly uncertain = false,
+    public readonly status?: number,
   ) {
     super(message);
     this.name = "GatewayError";

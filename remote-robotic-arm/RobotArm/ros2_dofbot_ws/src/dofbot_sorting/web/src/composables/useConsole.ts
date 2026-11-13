@@ -16,21 +16,27 @@ import {
 } from "../domain";
 import { GatewayError, type ConsoleGateway } from "../api/gateway";
 
-const sessionKey = "sorting-control-session";
-const uncertainKey = "sorting-pending-control";
-function stored(key: string) {
+const pendingKey = "sorting-pending-control";
+function saved(): ControlRequest | null {
   try {
-    return sessionStorage.getItem(key);
+    const value = JSON.parse(sessionStorage.getItem(pendingKey) || "null");
+    return value &&
+      typeof value.request_id === "string" &&
+      typeof value.session_id === "string" &&
+      ["start", "stop", "close_review"].includes(value.action)
+      ? value
+      : null;
   } catch {
     return null;
   }
 }
-function store(key: string, value: string | null) {
+function retain(request: ControlRequest | null) {
   try {
-    if (value === null) sessionStorage.removeItem(key);
-    else sessionStorage.setItem(key, value);
+    request
+      ? sessionStorage.setItem(pendingKey, JSON.stringify(request))
+      : sessionStorage.removeItem(pendingKey);
   } catch {
-    /* 本地存储不可用时仍由服务端核验会话。 */
+    /* The current page also retains its original request in memory. */
   }
 }
 
@@ -41,32 +47,16 @@ export function useConsole(gateway: ConsoleGateway, pollIntervalMs: number) {
     loading = ref(true),
     busy = ref(false),
     localControl = ref(false);
-  const connectionError = ref("");
   const error = ref(""),
-    uncertain = ref(gateway.mode === "http" && !!stored(uncertainKey));
+    connectionError = ref("");
+  const originalRequest = shallowRef<ControlRequest | null>(
+    gateway.mode === "http" ? saved() : null,
+  );
+  const uncertain = ref(!!originalRequest.value);
   const pendingResult = ref<{
     action: ControlRequest["action"];
     batch_id: string;
   } | null>(null);
-  if (gateway.mode === "http") {
-    try {
-      const saved = JSON.parse(stored(uncertainKey) || "null");
-      if (
-        saved?.accepted &&
-        ["start", "stop", "close_review"].includes(saved.action) &&
-        typeof saved.batch_id === "string" &&
-        saved.batch_id
-      ) {
-        pendingResult.value = {
-          action: saved.action,
-          batch_id: saved.batch_id,
-        };
-        uncertain.value = false;
-      }
-    } catch {
-      /* 无法解释的控制记录继续保持待核对。 */
-    }
-  }
   const active = computed(() => snapshot.value?.batch || null);
   const canControl = computed(
     () =>
@@ -78,40 +68,179 @@ export function useConsole(gateway: ConsoleGateway, pollIntervalMs: number) {
       snapshot.value?.session.role === "controller" &&
       Date.parse(snapshot.value.session.expires_at) > Date.now(),
   );
-  const sessionId = () => (gateway.mode === "demo" ? null : stored(sessionKey));
   let disposed = false,
     suspended = false,
-    heartbeatReading = false,
-    recentRequest = 0,
-    epoch = 0,
-    poll: ReturnType<typeof setTimeout> | undefined,
+    life = 0;
+  let polling: ReturnType<typeof setTimeout> | undefined,
     heartbeat: ReturnType<typeof setTimeout> | undefined;
   let reading: Promise<void> | null = null,
-    releaseLock: (() => void) | undefined;
-  let lockRequested = false,
-    life = 0;
+    heartbeatReading = false,
+    claiming = false;
+  let historyRequest = 0;
+  let releaseLock: (() => void) | undefined;
 
-  function acquireLocalControl() {
-    if (lockRequested || disposed || suspended || !navigator.locks) return;
-    const capturedLife = life;
-    lockRequested = true;
-    // Web Locks 是同源标签防重入手段，服务端仍必须验证控制归属。
-    void navigator.locks
-      .request(
-        "sorting-console-control",
-        { ifAvailable: true },
-        async (lock) => {
-          if (!lock || disposed || suspended || capturedLife !== life) return;
-          localControl.value = true;
-          await new Promise<void>((resolve) => {
-            releaseLock = resolve;
-          });
-          localControl.value = false;
-        },
-      )
-      .catch(() => {
-        localControl.value = false;
+  function unlock() {
+    releaseLock?.();
+    releaseLock = undefined;
+    localControl.value = false;
+  }
+  async function acquireLocalControl(): Promise<boolean> {
+    if (localControl.value) return true;
+    if (disposed || suspended) return false;
+    if (!navigator.locks) {
+      // HTTP LAN pages have no Web Locks. Their fresh server identity prevents
+      // an unrelated page from reusing control; pending reconciliation stays read-only.
+      localControl.value = gateway.mode === "demo" || !originalRequest.value;
+      return localControl.value;
+    }
+    const epoch = life;
+    return new Promise<boolean>((resolve) => {
+      void navigator.locks
+        .request(
+          "sorting-console-control",
+          { ifAvailable: true },
+          async (lock) => {
+            if (!lock || disposed || suspended || epoch !== life) {
+              resolve(false);
+              return;
+            }
+            localControl.value = true;
+            resolve(true);
+            await new Promise<void>((done) => {
+              releaseLock = done;
+            });
+          },
+        )
+        .catch(() => resolve(false));
+    });
+  }
+  async function refreshRecent() {
+    const request = ++historyRequest;
+    try {
+      const result = await gateway.history({
+        search: "",
+        from: "",
+        to: "",
+        state: "",
+        anomaly: false,
+        page: 1,
+        page_size: 3,
       });
+      if (disposed || request !== historyRequest) return;
+      recent.value = active.value
+        ? [
+            active.value,
+            ...result.items.filter(
+              (b) => b.batch_id !== active.value!.batch_id,
+            ),
+          ].slice(0, 3)
+        : result.items;
+    } catch {
+      /* Retain old history when a query fails. */
+    }
+  }
+  async function reconcile() {
+    const request = originalRequest.value;
+    if (!request || !gateway.resolve) return;
+    const result = await gateway.resolve(request);
+    if (disposed) return;
+    originalRequest.value = null;
+    uncertain.value = false;
+    retain(null);
+    if (result.accepted) {
+      error.value = "";
+      pendingResult.value = {
+        action: request.action,
+        batch_id: result.batch_id,
+      };
+    } else error.value = result.reason;
+  }
+  function refresh(): Promise<void> {
+    if (claiming) return Promise.resolve();
+    if (reading) return reading;
+    const epoch = life;
+    reading = (async () => {
+      try {
+        // Reconciliation queries the original id, then blocks late acceptance
+        // only if no decision exists. It never repeats a start or stop.
+        if (uncertain.value && !busy.value) {
+          try {
+            await reconcile();
+          } catch (e) {
+            error.value = (e as Error).message;
+          }
+        }
+        const next = await gateway.snapshot(null);
+        if (disposed || suspended || epoch !== life) return;
+        snapshot.value = next;
+        connected.value = true;
+        connectionError.value = "";
+        const pending = pendingResult.value;
+        if (
+          pending &&
+          next.batch?.batch_id === pending.batch_id &&
+          (pending.action === "start" ||
+            (pending.action === "stop" && next.batch.state !== "running") ||
+            (pending.action === "close_review" &&
+              next.batch.state === "stopped"))
+        )
+          pendingResult.value = null;
+        if (next.session.role !== "controller") unlock();
+        if (next.batch)
+          recent.value = [
+            next.batch,
+            ...recent.value.filter((b) => b.batch_id !== next.batch!.batch_id),
+          ].slice(0, 3);
+      } catch (e) {
+        if (!disposed && epoch === life) {
+          connected.value = false;
+          connectionError.value = (e as Error).message;
+        }
+      } finally {
+        reading = null;
+        loading.value = false;
+      }
+    })();
+    return reading;
+  }
+  async function claim() {
+    if (
+      busy.value ||
+      uncertain.value ||
+      gateway.mode !== "http" ||
+      !gateway.claim
+    )
+      return;
+    busy.value = true;
+    error.value = "";
+    try {
+      await reading;
+      claiming = true;
+      if (!(await acquireLocalControl()))
+        throw new Error("另一个标签页正在持有控制权。");
+      await gateway.claim();
+      claiming = false;
+      await refresh();
+    } catch (e) {
+      error.value = (e as Error).message;
+      unlock();
+    } finally {
+      claiming = false;
+      busy.value = false;
+    }
+  }
+  async function release() {
+    if (!canControl.value || isActive(active.value) || !gateway.release) return;
+    busy.value = true;
+    try {
+      await gateway.release();
+      unlock();
+      await refresh();
+    } catch (e) {
+      error.value = (e as Error).message;
+    } finally {
+      busy.value = false;
+    }
   }
   function heartbeatLoop() {
     clearTimeout(heartbeat);
@@ -124,110 +253,46 @@ export function useConsole(gateway: ConsoleGateway, pollIntervalMs: number) {
       !connected.value ||
       !localControl.value ||
       session?.role !== "controller" ||
-      !active.value ||
-      !isActive(active.value)
+      session.heartbeat_interval_ms <= 0
     )
       return;
-    const capturedLife = life;
+    const epoch = life;
     heartbeat = setTimeout(async () => {
-      heartbeat = undefined;
-      if (disposed || suspended || capturedLife !== life) return;
-      const currentSession = snapshot.value?.session;
       if (
-        currentSession?.role !== "controller" ||
-        !localControl.value ||
+        disposed ||
+        suspended ||
+        epoch !== life ||
         !connected.value ||
-        !isActive(active.value) ||
-        Date.parse(currentSession.expires_at) <= Date.now()
+        !localControl.value
+      )
+        return;
+      const current = snapshot.value?.session;
+      if (
+        current?.role !== "controller" ||
+        Date.parse(current.expires_at) <= Date.now()
       )
         return;
       heartbeatReading = true;
       try {
         await gateway.heartbeat(
-          active.value!.batch_id,
-          currentSession.session_id,
+          isActive(active.value) ? active.value!.batch_id : "",
+          current.session_id,
         );
       } catch (e) {
-        if (!disposed && !suspended && capturedLife === life) {
-          connected.value = false;
-          connectionError.value = (e as Error).message;
-        }
+        connected.value = false;
+        connectionError.value = (e as Error).message;
       } finally {
         heartbeatReading = false;
       }
-      if (!disposed && capturedLife === life) heartbeatLoop();
+      if (epoch === life) heartbeatLoop();
     }, session.heartbeat_interval_ms);
   }
-  async function refreshRecent() {
-    const request = ++recentRequest;
-    try {
-      const result = await gateway.history({
-        search: "",
-        from: "",
-        to: "",
-        state: "",
-        anomaly: false,
-        page: 1,
-        page_size: 3,
-      });
-      if (!disposed && request === recentRequest) {
-        const current = active.value;
-        recent.value = current
-          ? [
-              current,
-              ...result.items.filter((b) => b.batch_id !== current.batch_id),
-            ].slice(0, 3)
-          : result.items;
-      }
-    } catch {
-      /* 历史查询失败不能把旧数据伪装成空记录，也不覆盖监控错误。 */
-    }
-  }
-  function refresh(): Promise<void> {
-    if (reading) return reading;
-    const readEpoch = epoch;
-    reading = (async () => {
-      try {
-        const next = await gateway.snapshot(sessionId());
-        if (disposed || suspended || readEpoch !== epoch) return;
-        snapshot.value = next;
-        connected.value = true;
-        const pending = pendingResult.value;
-        if (
-          pending &&
-          next.batch?.batch_id === pending.batch_id &&
-          (pending.action === "start" ||
-            (pending.action === "stop" && next.batch.state !== "running") ||
-            (pending.action === "close_review" &&
-              next.batch.state === "stopped"))
-        ) {
-          pendingResult.value = null;
-          if (gateway.mode === "http") store(uncertainKey, null);
-        }
-        connectionError.value = "";
-        if (gateway.mode === "http") store(sessionKey, next.session.session_id);
-        if (next.batch)
-          recent.value = [
-            next.batch,
-            ...recent.value.filter((b) => b.batch_id !== next.batch!.batch_id),
-          ].slice(0, 3);
-      } catch (e) {
-        if (!disposed && readEpoch === epoch) {
-          connected.value = false;
-          connectionError.value = (e as Error).message;
-        }
-      } finally {
-        loading.value = false;
-        reading = null;
-      }
-    })();
-    return reading;
-  }
   function pollLoop() {
-    clearTimeout(poll);
+    clearTimeout(polling);
     if (disposed || suspended) return;
-    poll = setTimeout(async () => {
+    polling = setTimeout(async () => {
       await refresh();
+      void refreshRecent();
       pollLoop();
     }, pollIntervalMs);
   }
@@ -262,46 +327,31 @@ export function useConsole(gateway: ConsoleGateway, pollIntervalMs: number) {
     }
     busy.value = true;
     error.value = "";
-    epoch++;
-    // 刷新或响应丢失后保留不确定标识，不能通过页面重载绕过防重发。
-    if (gateway.mode === "http")
-      store(
-        uncertainKey,
-        JSON.stringify({
-          action,
-          batch_id: request.batch_id,
-          sent_at: new Date().toISOString(),
-        }),
-      );
+    if (gateway.mode === "http") {
+      originalRequest.value = request;
+      retain(request);
+    }
     try {
       const result = await gateway.control(request);
       if (disposed) return false;
-      if (result.accepted) {
+      originalRequest.value = null;
+      retain(null);
+      uncertain.value = false;
+      if (result.accepted)
         pendingResult.value = { action, batch_id: result.batch_id };
-        if (gateway.mode === "http")
-          store(
-            uncertainKey,
-            JSON.stringify({
-              accepted: true,
-              action,
-              batch_id: result.batch_id,
-            }),
-          );
-      } else if (gateway.mode === "http") store(uncertainKey, null);
+      else error.value = result.reason;
       await reading;
       await refresh();
-      if (!result.accepted) {
-        error.value = result.reason;
-        return false;
-      }
       void refreshRecent();
-      return true;
+      return result.accepted;
     } catch (e) {
-      if (disposed) return false;
       error.value = (e as Error).message;
       if (e instanceof GatewayError && e.uncertain) {
         uncertain.value = true;
         connected.value = false;
+      } else {
+        originalRequest.value = null;
+        retain(null);
       }
       return false;
     } finally {
@@ -311,36 +361,28 @@ export function useConsole(gateway: ConsoleGateway, pollIntervalMs: number) {
   function suspend() {
     suspended = true;
     life++;
-    clearTimeout(poll);
+    clearTimeout(polling);
     clearTimeout(heartbeat);
-    heartbeat = undefined;
-    releaseLock?.();
-    releaseLock = undefined;
-    localControl.value = false;
-    lockRequested = false;
+    unlock();
   }
-  function resume() {
-    if (disposed) return;
+  async function start() {
     suspended = false;
-    acquireLocalControl();
-    void refresh();
-    pollLoop();
-  }
-  onMounted(async () => {
-    acquireLocalControl();
     await refresh();
-    if (gateway.mode === "http" && localControl.value && gateway.claim) {
-      try {
-        await gateway.claim();
-        await refresh();
-      } catch (e) {
-        error.value = (e as Error).message;
-      }
-    }
     if (disposed || suspended) return;
+    if (
+      gateway.mode === "demo" ||
+      (navigator.locks && snapshot.value?.session.role === "controller")
+    )
+      await acquireLocalControl();
     void refreshRecent();
     pollLoop();
     heartbeatLoop();
+  }
+  function resume() {
+    if (!disposed) void start();
+  }
+  onMounted(() => {
+    void start();
     window.addEventListener("pagehide", suspend);
     window.addEventListener("pageshow", resume);
   });
@@ -356,7 +398,6 @@ export function useConsole(gateway: ConsoleGateway, pollIntervalMs: number) {
   );
   onBeforeUnmount(() => {
     disposed = true;
-    epoch++;
     suspend();
     window.removeEventListener("pagehide", suspend);
     window.removeEventListener("pageshow", resume);
@@ -377,5 +418,7 @@ export function useConsole(gateway: ConsoleGateway, pollIntervalMs: number) {
     refresh,
     refreshRecent,
     control,
+    claim,
+    release,
   };
 }

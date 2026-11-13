@@ -336,7 +336,7 @@ class Store(Database):
             conn.execute("UPDATE targets SET recheck_count=1,scan_id=? WHERE target_id=?", (scan_id, target_id))
             conn.execute("UPDATE batches SET revision=revision+1,updated_at=? WHERE batch_id=?", (utc_now(), batch_id))
 
-    def skip_target(self, batch_id, target_id, reason):
+    def skip_target(self, batch_id, target_id, reason, *, scan_id=None):
         if not reason.strip():
             raise ValueError("skip requires reason")
         with self.connection(write=True) as conn:
@@ -344,8 +344,13 @@ class Store(Database):
                                "WHERE t.batch_id=? AND t.target_id=?", (batch_id, target_id)).fetchone()
             if row is None or row["batch_state"] != "running" or row["state"] != "pending" or row["recheck_count"] != 1:
                 raise ValueError("normal skip requires one completed recheck")
-            conn.execute("UPDATE targets SET state='skipped',reason=? WHERE target_id=?", (reason, target_id))
-            self.event(conn, batch_id, "skipped", reason, target_id=target_id, scan_id=row["scan_id"])
+            if scan_id is not None:
+                scan = conn.execute("SELECT status FROM scans WHERE scan_id=? AND batch_id=?", (scan_id,batch_id)).fetchone()
+                if scan is None or scan[0] != "OK":
+                    raise ValueError("skip evidence must be an archived scan in this batch")
+            scan_id = scan_id or row["scan_id"]
+            conn.execute("UPDATE targets SET state='skipped',reason=?,scan_id=? WHERE target_id=?", (reason,scan_id,target_id))
+            self.event(conn, batch_id, "skipped", reason, target_id=target_id, scan_id=scan_id)
             conn.execute("UPDATE batches SET revision=revision+1,updated_at=? WHERE batch_id=?", (utc_now(), batch_id))
 
     def finish_batch(self, batch_id):

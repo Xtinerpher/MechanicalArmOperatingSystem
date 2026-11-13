@@ -29,6 +29,8 @@ setup(
             "sorting_vision_check = dofbot_sorting.vision_check:main",
 
             "sorting_backend = dofbot_sorting.backend_cli:main",
+            "sorting_coordinator = dofbot_sorting.ros_coordinator:main",
+            "sorting_software = dofbot_sorting.software_runtime:main",
         ],
     },
 )

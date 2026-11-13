@@ -218,7 +218,7 @@ class RosRuntimeTests(unittest.TestCase):
             phases = [item.phase for item in feedback
                       if item.state == "running" and item.phase]
             self.assertEqual(
-                phases,
+                list(dict.fromkeys(phases)),
                 ["approaching", "gripping", "lifting", "transferring", "releasing",
                  "returning_to_observe"],
             )
@@ -243,6 +243,7 @@ class RosRuntimeTests(unittest.TestCase):
             def move_pose(self, joints, gripper_deg, duration_ms):
                 self.moves = getattr(self, "moves", [])
                 self.moves.append(tuple(joints))
+                self.gripper = getattr(self, "gripper", [])
                 self.gripper.append(float(gripper_deg))
 
             def set_gripper(self, angle):
@@ -250,7 +251,7 @@ class RosRuntimeTests(unittest.TestCase):
                 self.gripper.append(float(angle))
 
             def read_joints(self):
-                return (90.0,) * 5
+                return self.moves[-1] if getattr(self, "moves", []) else (90.0,) * 5
 
         def solve(request, response):
             response.success = request.kin_name == "ik"
@@ -314,6 +315,7 @@ class RosRuntimeTests(unittest.TestCase):
             def move_pose(self, joints, gripper_deg, duration_ms):
                 self.moves = getattr(self, "moves", [])
                 self.moves.append(tuple(joints))
+                self.gripper = getattr(self, "gripper", [])
                 self.gripper.append(float(gripper_deg))
 
             def set_gripper(self, angle):

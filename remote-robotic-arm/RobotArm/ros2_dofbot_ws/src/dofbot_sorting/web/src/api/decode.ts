@@ -48,7 +48,7 @@ function timestamp(value: unknown): string {
 }
 function integer(value: unknown, minimum = 0): number {
   const n = num(value);
-  return Number.isInteger(n) && n >= minimum ? n : fail();
+  return Number.isSafeInteger(n) && n >= minimum ? n : fail();
 }
 const color = (v: unknown) =>
   choice(
@@ -71,7 +71,7 @@ function scan(value: unknown): NonNullable<Batch["latest_scan"]> {
   const x = obj(value);
   const detections = list(x.detections).map((value) => {
     const d = obj(value),
-      bbox = list(d.bbox_px).map((n) => integer(n)),
+      bbox = list(d.bbox_px).map((n) => integer(n, -Number.MAX_SAFE_INTEGER)),
       score = num(d.score);
     if (
       bbox.length !== 4 ||
@@ -92,7 +92,7 @@ function scan(value: unknown): NonNullable<Batch["latest_scan"]> {
     fail();
   return {
     scan_id: id(x.scan_id),
-    captured_at: timestamp(x.captured_at),
+    captured_at: nullable(x.captured_at, timestamp),
     status: choice(x.status, [
       "OK",
       "CAPTURE_ERROR",
@@ -205,14 +205,19 @@ export function decodeSnapshot(value: unknown): Snapshot {
     placement_instructions: list(r.placement_instructions).map(str),
   };
   if (readiness.ready && !readiness.checked_at) fail();
+  if (
+    s.role === "controller" &&
+    (!s.expires_at || integer(s.heartbeat_interval_ms) <= 0)
+  )
+    fail();
   return {
     batch: nullable(x.batch, decodeBatch),
     readiness,
     session: {
       session_id: id(s.session_id),
       role: choice(s.role, ["controller", "reader"] as const),
-      expires_at: timestamp(s.expires_at),
-      heartbeat_interval_ms: integer(s.heartbeat_interval_ms, 1),
+      expires_at: s.expires_at === "" ? "" : timestamp(s.expires_at),
+      heartbeat_interval_ms: integer(s.heartbeat_interval_ms, 0),
     },
   };
 }

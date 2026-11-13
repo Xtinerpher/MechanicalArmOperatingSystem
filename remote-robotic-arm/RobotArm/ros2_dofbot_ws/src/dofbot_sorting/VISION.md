@@ -1,8 +1,7 @@
 # Vision scan and planar localization (#8)
 
 The vision service captures a fresh frame per request and saves PNG evidence and
-`scan.json`. It returns pixels; `Localizer` is a pure boundary for the future
-coordinator (#9). It never drives the arm. The caller must confirm the calibrated
+`scan.json`. It returns pixels; `Localizer` is consumed by the integrated batch coordinator. It never drives the arm. The caller must confirm the calibrated
 observing pose by readback before **each** scan. Running this node does not verify
 that precondition. Do not run `sorting_substitute` in the same namespace.
 
@@ -29,7 +28,7 @@ ros2 run dofbot_sorting sorting_vision_check --config /data/site-calibration.jso
 
 For software-only testing, replace `--model` with `--predictions` pointing to a
 NumPy `.npy` fixture with shape `[1,N,9]`. Use `config/vision.synthetic.json`
-only for synthetic tests; the camera node rejects it. No checkpoint, `.om` or
+only for synthetic tests; the camera node rejects it. Live camera profiles also require verified=true. The integrated coordinator checks the exact vision digest and corresponding motion profile; see the repository integration guide. No checkpoint, `.om` or
 runtime download occurs in CI. A single-image check neither confirms physical
 pose nor starts sorting.
 
@@ -103,16 +102,14 @@ Bounds and height must come from measurements; they do not prove IK feasibility.
 
 `CalibrationError` denotes global invalid configuration/space mismatch and must
 block the batch. `LocalizationError` denotes a bad individual box/point (including
-an invalid perspective denominator or a point outside the workspace). The future
-coordinator must catch the former first; no point is returned on either error.
+an invalid perspective denominator or a point outside the workspace). The coordinator catches the former first; no point is returned on either error.
 
 Each globally unique `scan_id` reserves its own directory. Reuse is rejected
 without taking a new picture or overwriting evidence, including across batches
 and process restarts. IDs allow ASCII letters/digits plus `-_.`, starting with
 an alphanumeric, up to 128 characters. `FileImageStore.read(scan_id, kind)` returns
 `scan_id`, `kind`, `media_type=image/png`, `image_bytes`, or raises an explicit
-missing error. It never falls back to another scan. HTTP/SQLite associations are
-#9/#10 work; the image-store interface is the resource boundary for that work.
+missing error. It never falls back to another scan. HTTP/SQLite associations are connected through the coordinator and evidence validator; the image-store interface remains the file boundary.
 
 Original PNG is saved before inference. Annotated PNG is drawn in calibration
 space; even an empty detection has an annotated image. Failures retain completed

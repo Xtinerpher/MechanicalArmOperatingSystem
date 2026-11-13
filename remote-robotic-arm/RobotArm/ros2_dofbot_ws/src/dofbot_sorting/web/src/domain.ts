@@ -71,7 +71,7 @@ export interface ImageInfo {
 }
 export interface Scan {
   scan_id: string;
-  captured_at: string;
+  captured_at: string | null;
   status: "OK" | "CAPTURE_ERROR" | "INFERENCE_ERROR" | "IMAGE_SAVE_ERROR";
   reason: string;
   model_version: string | null;
@@ -252,7 +252,7 @@ export function controlPayload(
   if (action === "close_review" && !note.trim())
     throw new Error("处理说明不能为空。");
   return {
-    request_id: crypto.randomUUID(),
+    request_id: Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2,"0")).join(""),
     action,
     expected_colors: action === "start" ? [...colors] : [],
     batch_id: action === "start" ? "" : batchId,

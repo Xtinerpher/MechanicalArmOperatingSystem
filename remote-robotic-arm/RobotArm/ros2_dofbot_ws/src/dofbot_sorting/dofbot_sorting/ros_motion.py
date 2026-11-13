@@ -1,5 +1,7 @@
 """ROS 2 Action boundary for the known-coordinate motion executor."""
 
+import argparse
+import json
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
@@ -72,9 +74,16 @@ class MotionActionNode(Node):
         config: MotionConfig | None = None,
         context=None,
         namespace="sorting",
+        profile_path=None,
+        execution_mode="dry-run",
     ):
         super().__init__("sorting_motion", context=context, namespace=namespace)
         self._motion_group = ReentrantCallbackGroup()
+        self.profile_sha256 = ""
+        self.execution_mode = str(self.declare_parameter("execution_mode", execution_mode).value)
+        if profile_path is not None:
+            from .runtime_config import load_motion
+            config, self.profile_sha256, _ = load_motion(profile_path, real=self.execution_mode == "real")
         if config is None:
             config = self._config_from_parameters()
         if kinematics is None:
@@ -86,11 +95,12 @@ class MotionActionNode(Node):
                 callback_group=self._motion_group,
             )
         if actuator is None:
-            mode = str(self.declare_parameter("execution_mode", "dry-run").value)
+            mode = self.execution_mode
+            self.execution_mode = mode
             if mode == "dry-run":
                 actuator = DryRunActuator(config.observation_joints_deg)
             elif mode == "real":
-                if not self.declare_parameter("measured_config_verified", False).value:
+                if profile_path is None:
                     raise ValueError("real mode requires verified current physical configuration")
                 actuator = ArmLibActuator(move_duration_ms=1000)
             else:
@@ -111,6 +121,22 @@ class MotionActionNode(Node):
             Trigger, "motion_stop", self.stop_motion,
             callback_group=self._motion_group,
         )
+        self.ready_service = self.create_service(Trigger, "motion_ready", self.readiness,
+                                                callback_group=self._motion_group)
+
+    def readiness(self, request, response):
+        try:
+            executor = self.motion_executor
+            with executor._lock:
+                if executor._stop_requested or executor._active_command_id is not None:
+                    raise ValueError("motion busy or review gate latched")
+            executor._check_current_joints(executor._read_joints())
+            response.success = bool(self.profile_sha256)
+            response.message = json.dumps({"mode": self.execution_mode, "motion_sha256": self.profile_sha256})
+        except Exception:
+            response.success = False
+            response.message = "motion readback/configuration unavailable"
+        return response
 
     @staticmethod
     def accept_goal(request):
@@ -196,18 +222,28 @@ class MotionActionNode(Node):
 
 
 def main(args=None):
+    from rclpy.utilities import remove_ros_args
+    parser = argparse.ArgumentParser(description="Explicit profile; dry-run by default")
+    parser.add_argument("--config", required=True)
+    parser.add_argument("--mode", choices=("dry-run", "real"), default="dry-run")
+    options = parser.parse_args(remove_ros_args(args=args)[1:])
     rclpy.init(args=args)
-    node = MotionActionNode()
+    node = None
+    executor = None
     try:
+        node = MotionActionNode(profile_path=options.config, execution_mode=options.mode)
         from rclpy.executors import MultiThreadedExecutor
         executor = MultiThreadedExecutor(num_threads=3)
         executor.add_node(node)
         executor.spin()
     finally:
-        node.destroy_node()
-        if "executor" in locals():
-            executor.shutdown()
-        rclpy.try_shutdown()
+        try:
+            if node is not None:
+                node.destroy_node()
+        finally:
+            if executor is not None:
+                executor.shutdown()
+            rclpy.try_shutdown()
 
 
 if __name__ == "__main__":

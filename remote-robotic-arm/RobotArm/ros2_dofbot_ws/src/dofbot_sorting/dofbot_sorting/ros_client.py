@@ -42,7 +42,7 @@ class SortingClient:
             raise RequestTimeout("request timed out; query authoritative state before retrying")
         return future.result()
 
-    def motion(self, goal, *, timeout_sec=5.0, feedback_callback=None):
+    def motion(self, goal, *, timeout_sec=5.0, feedback_callback=None, submitted_callback=None):
         if self._motion_review_required:
             return Motion.Result(
                 command_id=goal.command_id, state="failed", error_code="review_required",
@@ -63,6 +63,8 @@ class SortingClient:
                     command_id=goal.command_id, state="failed", error_code="goal_rejected",
                     reason="motion goal was rejected",
                 )
+            if submitted_callback is not None:
+                submitted_callback()
             response = self._wait(handle.get_result_async(), deadline)
             result = response.result
             if (response.status not in (GoalStatus.STATUS_SUCCEEDED, GoalStatus.STATUS_ABORTED)

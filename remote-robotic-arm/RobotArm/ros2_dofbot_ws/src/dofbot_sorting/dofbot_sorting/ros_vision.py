@@ -3,6 +3,7 @@
 import argparse
 from dataclasses import asdict
 import json
+import time
 
 import rclpy
 from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
@@ -24,6 +25,31 @@ class VisionNode(Node):
         self.scanner = scanner
         # The default mutually exclusive group serializes capture/inference.
         self.scan_service = self.create_service(Scan, "scan", self._scan)
+        from std_srvs.srv import Trigger
+        self.ready_service = self.create_service(Trigger, "vision_ready", self._ready)
+        self._last_check = None
+
+    def _ready(self, request, response):
+        from .preprocess import validate_image, rectify_image, prepare_image
+        from .vision import parse_candidates
+        from .backend_contracts import utc_now
+        try:
+            if self._last_check is None or time.monotonic() - self._last_check[0] > 2:
+                config = self.scanner.config
+                image = self.scanner.camera()
+                validate_image(image, config.raw_size)
+                prepared = prepare_image(rectify_image(image, config.raw_to_image, config.calibration.image_size), config.model_size)
+                parse_candidates(self.scanner.inference(prepared.data), prepared.transform,
+                                 candidate_threshold=config.candidate_threshold, nms_iou_threshold=config.nms_iou_threshold)
+                self._last_check = (time.monotonic(), utc_now())
+            response.success = True
+            response.message = json.dumps({"checked_at": self._last_check[1],
+                "config_sha256": self.scanner.config.sha256, "model_version": self.scanner.model_version})
+        except Exception:
+            self._last_check = None
+            response.success = False
+            response.message = "camera/inference preflight failed"
+        return response
 
     def _scan(self, request, response):
         result = self.scanner.scan(request.batch_id, request.scan_id)
@@ -47,7 +73,7 @@ def main(args=None):
     options = parser.parse_args(remove_ros_args(args=args)[1:])
     try:
         config = VisionConfig.load(options.config)
-        if config.data["kind"] != "measured":
+        if config.data["kind"] != "measured" or config.data.get("verified") is not True:
             raise ValueError("camera scans require measured site calibration; synthetic config is offline only")
         model = OmModel(options.model, config.model_size, options.device_id)
     except (ValueError, OSError) as error:

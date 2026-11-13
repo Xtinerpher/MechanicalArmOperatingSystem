@@ -5,12 +5,12 @@
 和 [ADR 0001](adr/0001-atlas-runtime-and-task-state.md)。代码位于
 `remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_sorting/`。
 
-**当前边界**：控制决策、会话、数据库、历史查询和图像归档可独立测试。
-单独启动的 `coordinator` 没有设备适配器，始终报告未就绪并拒绝启动分拣。
-Issue #9 的任务选择、定位、Scan/Motion 调度仍须接入下面的存储接口；本次未增加真实机械臂操作。
-前端代码未改动，队友需要按本文接口接入，不应直接把现有模拟前端当成已联通后端。
+当前在本地整合分支，`BatchCoordinator` 已接入同一 Store、控制锁和完整 Scan/Motion 调度；Vue 已对接本文会话与请求协议。单独启动旧 `coordinator` 仍不执行完整调度，保持未就绪。真实设备、Atlas 与 DDS 尚未验证。完整软件启动及目标端候选命令见 [项目整合与运行](project-integration.md)。
 
-## 使用
+## 控制与查询基础入口
+
+本节的独立 coordinator 用于协议排查；完整批次使用 sorting_coordinator，二者不能指向同一库同时运行。
+
 
 以下命令在仓库根目录、已激活的 Atlas ROS 2 Humble Python 环境中执行。
 `artifacts/backend` 是新建的运行目录示例，禁止把命令指向已有生产库做初始化。
@@ -44,8 +44,7 @@ python3 -m dofbot_sorting.backend_cli serve \
 前端启动时读取同源 `/console-config.json`；部署时将该文件放在 static_root 根目录。
 后端按文件内容返回 `application/json`，成功和缺失响应均带 `Cache-Control: no-store`。
 文件缺失时返回 JSON 404，不回退到页面；其他任意根目录文件不会因此开放。
-PR #25 自带配置的 `routes:null` 表示接口尚未配置。提供此文件仅解决启动资源读取，
-实际接入仍需同步本文的页面凭据、控制权、请求收敛和 DTO 约定。
+整合版本的配置已指向本文五条 API 路径，页面已接入凭据、控制权、请求收敛和 DTO。单独的静态预览不提供 API。
 HTTP 进程固定单 worker，禁止 reload、多 worker 或并行启动多个 HTTP 实例。
 不启用跨域 CORS；开发服务器应把 `/api` 代理到此服务。
 
@@ -172,7 +171,7 @@ DTO 以 PR #25 的 Batch/Target/Scan/Event/Readiness/Session 为基础，新增�
 部分唯一索引保证仅一个未结束批次、一个有效 controller、一个未终结动作。
 writer_lock 阻止同一库启动第二个协调器进程；生产集成也必须使用它。
 
-Issue #9 的协调器需持有同一个 `CoordinatorControl.lock` 串行处理调度与控制，
+整合协调器持有同一个 `CoordinatorControl.lock` 串行处理调度与控制，
 在选择新任务前调用 `tick()` 检查租约，并使用同一个 Store；禁止另建数据库写入方。
 注入 `probe` 时返回 camera/inference/arm/calibration/storage 五项实际检查，
 每项包含 `id, ready, checked_at, reason`，并给出总体 `checked_at` 和实测摆放限制 `placement_instructions`。
@@ -188,7 +187,7 @@ Issue #9 的协调器需持有同一个 `CoordinatorControl.lock` 串行处理�
 | `motion_feedback`、`motion_result` | 保存关联命令的反馈/终态；结果不明确用 unknown，不能用 skipped |
 | `finish_batch` | 全部预期目标终结且无未完成请求后显式结束批次 |
 
-实际 Motion 的有界等待和发送窗口由 Issue #9 接入；Web 进程不承担这个职责。
+实际 Motion 的有界等待和发送窗口由完整协调器接入；Web 进程不承担这个职责。
 写操作的 SQLite/文件系统错误会锁定 Store，后续写入和 sending 均拒绝，需检查并重启；
 只读历史与已提交控制决定仍能查询。控制节点同样锁定故障状态。
 重启时撤销旧页面角色，保留已知终态；prepared 不重发，sending/submitted 归 unknown，

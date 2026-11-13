@@ -23,4 +23,8 @@
 
 source_snapshot 不是 measured，也不能直接通过 VisionConfig.load。真实平面 Z、允许误差、工作区、设备关节限位及当前标定证据必须现场取得。tar_z=0 仅为普通 IK 的求解模式；公共毫米点保留物理含义。
 
-默认 dry-run 记录并回显姿态，不加载 Arm_Lib。真实模式需要显式 execution_mode=real 和 measured_config_verified=true；配置完整性不代替现场核验与动作授权。
+默认 dry-run 记录并回显姿态，不加载 Arm_Lib。真实模式需要显式 --mode real 和 kind=measured、verified=true 的动作 JSON 配置；配置完整性不代替现场核验与动作授权。
+
+## 模型输出的已知边界
+
+本轮只证明固定图透视与 SDK 边界 FP16 输入一致，没有运行真实 OM 比较候选。正式服务保留候选阈值与任务采纳阈值分离、确定性的逐类 NMS、框还原后整数取整且不裁剪；压缩包的输出过滤和取整并非所有输入都相同。真实输出的颜色、配对、框和分数差异仍须在相同模型与阈值下逐项记录，不能用输入一致替代推理输出一致。

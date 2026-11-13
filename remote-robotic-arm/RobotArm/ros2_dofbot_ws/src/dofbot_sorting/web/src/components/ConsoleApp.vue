@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef } from "vue";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  ref,
+  shallowRef,
+  watch,
+} from "vue";
 import {
   Boxes,
   Plus,
@@ -59,6 +66,8 @@ const {
   refresh,
   refreshRecent,
   control,
+  claim,
+  release,
 } = useConsole(props.gateway, props.pollInterval);
 const demo = props.gateway.mode === "demo";
 const { scale, layoutHeight } = useViewportScale();
@@ -66,6 +75,12 @@ const page = ref<"monitor" | "history">("monitor"),
   prepare = ref(false),
   panel = ref(true),
   selected = ref<Color[]>(COLORS.map((c) => c.id));
+watch(
+  () => active.value?.batch_id,
+  () => {
+    prepare.value = false;
+  },
+);
 const dialogType = ref<"devices" | "record" | "review" | "image" | null>(null),
   dialogTitle = ref("");
 const record = shallowRef<Batch | null>(null),
@@ -302,7 +317,26 @@ onBeforeUnmount(() => recordRequest++);
             工作台<span>/</span
             ><span>{{ page === "monitor" ? "运行监控" : "历史记录" }}</span>
           </div>
-          <span class="session">{{ roleLabel }}</span>
+          <div class="session">
+            {{ roleLabel }}
+            <button
+              v-if="!demo && snapshot?.session.role === 'reader'"
+              class="text-button"
+              type="button"
+              :disabled="!connected || busy || uncertain"
+              @click="claim"
+            >
+              申请控制权
+            </button>
+            <button
+              v-if="!demo && canControl && !isActive(active)"
+              class="text-button"
+              type="button"
+              @click="release"
+            >
+              释放控制权
+            </button>
+          </div>
         </header>
         <section v-if="page === 'monitor'" aria-label="运行监控">
           <div class="page-head">

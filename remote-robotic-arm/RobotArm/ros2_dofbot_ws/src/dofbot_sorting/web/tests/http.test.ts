@@ -46,8 +46,14 @@ describe("HTTP 接入边界", () => {
     ).toThrow();
   });
   it("控制拒绝展示原因，HTTP 成功不代表接受", async () => {
-    const fetcher = vi.fn(async () =>
-      json({ accepted: false, batch_id: "", state: "", reason: "设备未就绪" }),
+    const fetcher = vi.fn(async (_url: unknown, init?: RequestInit) =>
+      json({
+        request_id: JSON.parse(String(init?.body)).request_id,
+        accepted: false,
+        batch_id: "",
+        state: "",
+        reason: "设备未就绪",
+      }),
     );
     const gateway = new HttpGateway(config(), fetcher);
     expect(
@@ -59,9 +65,15 @@ describe("HTTP 接入边界", () => {
   it("明确 HTTP 拒绝仍读取接受字段和原因", async () => {
     const gateway = new HttpGateway(
       config(),
-      vi.fn(async () =>
+      vi.fn(async (_url: unknown, init?: RequestInit) =>
         json(
-          { accepted: false, batch_id: "", state: "", reason: "只读页面" },
+          {
+            request_id: JSON.parse(String(init?.body)).request_id,
+            accepted: false,
+            batch_id: "",
+            state: "",
+            reason: "只读页面",
+          },
           409,
         ),
       ),
@@ -124,5 +136,90 @@ describe("HTTP 接入边界", () => {
       batch_id: "batch",
       session_id: "session",
     });
+  });
+  it("先建立身份，以 Bearer 申请与释放控制权", async () => {
+    const fetcher = vi.fn(async (url: unknown, init?: RequestInit) => {
+      if (String(url).endsWith("/session"))
+        return json({
+          session: { session_id: "page" },
+          page_token: "test-token",
+        });
+      expect((init?.headers as Record<string, string>).Authorization).toBe(
+        "Bearer test-token",
+      );
+      return json({ accepted: true, reason: "" });
+    });
+    const gateway = new HttpGateway(config(), fetcher);
+    await gateway.claim();
+    await gateway.release();
+    expect(
+      fetcher.mock.calls.map((c) => new URL(String(c[0])).pathname),
+    ).toEqual([
+      "/api/v1/session",
+      "/api/v1/session/claim",
+      "/api/v1/session/release",
+    ]);
+  });
+  it("超时核对先查询，仅未找到时收敛，绝不重发原控制", async () => {
+    const request = controlPayload("start", ["red"], "", "page");
+    const result = {
+      request_id: request.request_id,
+      accepted: false,
+      batch_id: "",
+      state: "",
+      reason: "未受理",
+    };
+    const fetcher = vi.fn(async (url: unknown, init?: RequestInit) => {
+      if (String(url).endsWith("/session"))
+        return json({
+          session: { session_id: "page" },
+          page_token: "test-token",
+        });
+      if (init?.method === "GET")
+        return json({
+          request_id: request.request_id,
+          resolution: "not_found",
+        });
+      expect(JSON.parse(String(init?.body))).toEqual(request);
+      return json({
+        request_id: request.request_id,
+        resolution: "rejected",
+        result,
+      });
+    });
+    expect(
+      (await new HttpGateway(config(), fetcher).resolve(request)).accepted,
+    ).toBe(false);
+    expect(
+      fetcher.mock.calls.map((c) => new URL(String(c[0])).pathname),
+    ).toEqual([
+      "/api/v1/session",
+      `/api/v1/control-requests/${request.request_id}`,
+      `/api/v1/control-requests/${request.request_id}/resolve`,
+    ]);
+  });
+  it("已受理只查询，并拒绝嵌套回执编号错配", async () => {
+    const request = controlPayload("start", ["red"], "", "page");
+    let wrong = false;
+    const fetcher = vi.fn(async (url: unknown) =>
+      String(url).endsWith("/session")
+        ? json({ session: { session_id: "page" }, page_token: "test-token" })
+        : json({
+            request_id: request.request_id,
+            resolution: "accepted",
+            result: {
+              request_id: wrong ? "other" : request.request_id,
+              accepted: true,
+              batch_id: "batch",
+              state: "running",
+              reason: "",
+            },
+          }),
+    );
+    const gateway = new HttpGateway(config(), fetcher);
+    expect((await gateway.resolve(request)).accepted).toBe(true);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    wrong = true;
+    await expect(gateway.resolve(request)).rejects.toThrow("编号不一致");
   });
 });

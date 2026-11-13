@@ -75,6 +75,7 @@ describe("批次和目标语义", () => {
   it("控制只发送相应操作字段，不凭前端创建正式批次编号", () => {
     expect(controlPayload("start", ["red"], "ignored", "session")).toEqual({
       action: "start",
+      request_id: expect.stringMatching(/^[a-f0-9]{32}$/),
       expected_colors: ["red"],
       batch_id: "",
       session_id: "session",
@@ -91,6 +92,24 @@ describe("批次和目标语义", () => {
   });
 });
 describe("数据格式校验", () => {
+  it("接受有符号框和采集失败的空时间", () => {
+    const batch = exampleBatch();
+    batch.latest_scan!.detections[0].bbox_px = [-2, -1, 20, 40];
+    batch.latest_scan!.captured_at = null;
+    expect(decodeBatch(batch).latest_scan!.captured_at).toBeNull();
+  });
+  it("接受无租约只读状态，拒绝缺失租约的控制身份", async () => {
+    const value = await new DemoGateway().snapshot();
+    value.session = {
+      ...value.session,
+      role: "reader",
+      expires_at: "",
+      heartbeat_interval_ms: 0,
+    };
+    expect(decodeSnapshot(value).session.role).toBe("reader");
+    value.session.role = "controller";
+    expect(() => decodeSnapshot(value)).toThrow();
+  });
   it("保留同色多个候选与低置信度，框须为有效整数半开区间", () => {
     const batch = exampleBatch();
     expect(decodeBatch(batch).latest_scan!.detections).toHaveLength(3);
