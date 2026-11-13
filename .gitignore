@@ -44,3 +44,8 @@ datasets/
 *.pt
 *.onnx
 *.om
+
+# Vue source is tracked; dependencies and local outputs are reproducible.
+**/node_modules/
+**/web/dist/
+**/web/output/
