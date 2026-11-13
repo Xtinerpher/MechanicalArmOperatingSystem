@@ -27,6 +27,7 @@ class SortingClient:
         self.executor = SingleThreadedExecutor(context=context)
         self.executor.add_node(self.node)
         self.motion_client = ActionClient(self.node, Motion, "motion")
+        self._motion_review_required = False
         self.scan_client = self.node.create_client(Scan, "scan")
         self.kinematics_client = self.node.create_client(Kinemarics, "kinematics")
         self.control_client = self.node.create_client(BatchControl, "batch_control")
@@ -41,7 +42,12 @@ class SortingClient:
             raise RequestTimeout("request timed out; query authoritative state before retrying")
         return future.result()
 
-    def motion(self, goal, *, timeout_sec=5.0, feedback_callback=None):
+    def motion(self, goal, *, timeout_sec=5.0, feedback_callback=None, submitted_callback=None):
+        if self._motion_review_required:
+            return Motion.Result(
+                command_id=goal.command_id, state="failed", error_code="review_required",
+                reason="a previous motion result is unknown; human review is required before new motion",
+            )
         deadline = time.monotonic() + timeout_sec
         if not self.motion_client.wait_for_server(timeout_sec=timeout_sec):
             return Motion.Result(
@@ -57,6 +63,8 @@ class SortingClient:
                     command_id=goal.command_id, state="failed", error_code="goal_rejected",
                     reason="motion goal was rejected",
                 )
+            if submitted_callback is not None:
+                submitted_callback()
             response = self._wait(handle.get_result_async(), deadline)
             result = response.result
             if (response.status not in (GoalStatus.STATUS_SUCCEEDED, GoalStatus.STATUS_ABORTED)
@@ -65,14 +73,18 @@ class SortingClient:
                     or (result.state == "completed"
                         and response.status != GoalStatus.STATUS_SUCCEEDED)
                     or (result.state in ("failed", "unknown") and not result.reason.strip())):
+                self._motion_review_required = True
                 return Motion.Result(
                     command_id=goal.command_id, state="unknown", error_code="invalid_result",
                     reason="motion server returned an invalid terminal result",
                 )
+            if result.state == "unknown":
+                self._motion_review_required = True
             return result
         except RequestTimeout as error:
+            self._motion_review_required = True
             # Do not send a cancellation or a second goal: execution may have begun.
-            # Humble retains pending requests/feedback until the local client is released.
+            # Release Humble's pending requests without reopening motion admission.
             self.motion_client.destroy()
             self.motion_client = ActionClient(self.node, Motion, "motion")
             return Motion.Result(

@@ -1,0 +1,13 @@
+string request_id
+string session_id
+---
+bool found
+string request_id
+# pending/accepted/rejected/unknown/not_found; accepted only meaningful for final decisions.
+string resolution
+string action
+bool accepted
+string batch_id
+string state
+string reason
+string error_code

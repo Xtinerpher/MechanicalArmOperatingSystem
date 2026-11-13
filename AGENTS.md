@@ -40,6 +40,18 @@ Obtain approval for branches, commits, pushes and merges. Merge approval include
 
 ## Agent skills
 
+### 视觉扫描接口与负责人
+
+修改视觉或消费扫描结果前，先读 [视觉扫描接口契约](docs/vision-scan-contract.md)、`docs/需求报告.md` 第六节及 ADR-0001，并核对 `dofbot_info/srv/Scan.srv`、`dofbot_info/msg/Detection.msg` 和实际客户端。
+
+- 徐笑岩（用户）现负责视觉识别；徐浩然负责标定、定位与任务协调；刘凡瑜负责动作执行。Web／记录调整后的负责人姓名待确认，不继续指派给用户，也不推定其他成员接任。
+- 沿用 `/sorting/scan`；正式视觉归 `dofbot_sorting`，公共类型归 `dofbot_info`。视觉独占相机，返回候选和图像引用，不选择目标、不换算基座坐标、不调用动作驱动、不写运行数据库。
+- 用户确认保留本地压缩包的透视校正流程；输出撤销模型缩放和补边后使用校正图坐标，标注图使用同帧校正空间，原图单独保存。框为 `int64[4]` 的 `[left,top,right,bottom]`，左上包含、右下不包含；帧内候选编号唯一，同色多个候选保留。
+- 状态沿用 `OK/CAPTURE_ERROR/INFERENCE_ERROR/IMAGE_SAVE_ERROR`。正常空检测为 `OK` 加空列表，仍保存图像，不代表批次完成；通信超时不自动重发。图像走文件引用，不新增 `method`、`no_target` 状态或图像字节字段。
+- 空间版本命名、框取整、共享目录、元数据和阈值细则需相关成员审阅。定位尚未标定，不把像素输出写为已具备毫米定位或抓取能力。相机配置和扫描预算以联调记录为准。
+- `vision/`、`tests/vision/`、`docs/vision/` 保存既有离线核心、测试和训练部署记录，不是新的正式 ROS 包。模型、数据、环境和日志不入 Git；后续按契约将必要核心接入 `dofbot_sorting`。
+- 本次整体整合已获用户授权，在独立 `codex/project-integration` 工作树进行本地合并、适配和必要提交；不读取 main 内容，不推送、不改 CI/CD 或已有数据库、不操作实体设备。定位、运动学和抓放优先以本地压缩包为准。全部由 Codex 完成，阶段后更新项目文档根 projects.md。
+
 ### Issue tracker
 Use GitHub Issues. See `docs/agents/issue-tracker.md`.
 

@@ -1,0 +1,10 @@
+# query/claim/release. Page identity is issued and authenticated by FastAPI.
+string action
+string session_id
+---
+bool accepted
+string session_id
+string role
+string expires_at
+uint32 heartbeat_interval_ms
+string reason

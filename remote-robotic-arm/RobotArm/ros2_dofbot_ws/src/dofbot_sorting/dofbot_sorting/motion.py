@@ -1,0 +1,459 @@
+"""Known-coordinate motion execution with an injected device boundary.
+
+The executor owns the safety checks that must happen before a servo command is
+sent.  It deliberately knows nothing about ``Arm_Lib`` or ROS generated types;
+those dependencies are adapted at the boundary by the ROS node.
+"""
+
+from contextlib import contextmanager
+from dataclasses import dataclass
+import math
+from threading import Lock
+from typing import Callable, Mapping, Protocol, Sequence
+
+from .contracts import MotionAction, MotionCommand, MotionState, MotionStatus, PointMm
+
+
+class KinematicsClient(Protocol):
+    def solve(
+        self,
+        point_m: tuple[float, float, float],
+        *,
+        orientation_rpy_rad: tuple[float, float, float],
+        current_joints_deg: tuple[float, ...],
+    ) -> "KinematicsSolution": ...
+
+
+class Actuator(Protocol):
+    """Movement and gripper writes wait for their configured motion interval."""
+
+    def move_pose(self, joints_deg: Sequence[float], gripper_deg: float, duration_ms: int) -> None: ...
+
+    def set_gripper(self, angle_deg: float) -> None: ...
+
+    def read_joints(self) -> Sequence[float]: ...
+
+
+@dataclass(frozen=True)
+class KinematicsSolution:
+    """Checked result returned by the kinematics adapter, in servo degrees."""
+
+    success: bool
+    joints_deg: tuple[float, ...]
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class MotionConfig:
+    """Measured, device-specific values required for a motion sequence.
+
+    Values are intentionally required by callers instead of being filled with
+    course notebook examples.  The same configuration can be supplied by an
+    Atlas launch file or a deterministic substitute test.
+    """
+
+    observation_joints_deg: tuple[float, ...]
+    bin_joints_deg: Mapping[str, tuple[float, ...]]
+    joint_limits_deg: tuple[tuple[float, float], ...]
+    observation_tolerance_deg: float
+    gripper_open_deg: float
+    gripper_closed_deg: float
+    orientation_rpy_rad: tuple[float, float, float]
+    workspace_mm: tuple[float, float, float, float]
+    plane_z_mm: float
+    plane_tolerance_mm: float
+
+    def __post_init__(self) -> None:
+        if len(self.observation_joints_deg) != 5:
+            raise ValueError("five observation joints required")
+        if len(self.joint_limits_deg) != 5:
+            raise ValueError("five measured joint limits required")
+        for lower, upper in self.joint_limits_deg:
+            if not math.isfinite(lower) or not math.isfinite(upper) or lower > upper:
+                raise ValueError("finite ordered joint limits required")
+        poses = [self.observation_joints_deg, *self.bin_joints_deg.values()]
+        poses += [(self.observation_joints_deg[0], 90, 90, 90, 90)]
+        for pose in poses:
+            if len(pose) != 5 or any(not math.isfinite(v) or not lo <= v <= hi
+                    for v, (lo, hi) in zip(pose, self.joint_limits_deg)):
+                raise ValueError("all observation, upright and taught joints must fit limits")
+        if not 0 <= self.gripper_open_deg < self.gripper_closed_deg <= 180:
+            raise ValueError("gripper requires 0 <= open < closed <= 180")
+        if (len(self.orientation_rpy_rad) != 3
+                or not all(math.isfinite(v) for v in self.orientation_rpy_rad)):
+            raise ValueError("finite orientation required")
+        for value in (self.observation_tolerance_deg, self.plane_tolerance_mm):
+            if not math.isfinite(value) or value < 0:
+                raise ValueError("finite nonnegative tolerances required")
+        if not math.isfinite(self.plane_z_mm):
+            raise ValueError("physical plane height required")
+        if (len(self.workspace_mm) != 4 or not all(math.isfinite(v) for v in self.workspace_mm)
+                or self.workspace_mm[0] >= self.workspace_mm[1]
+                or self.workspace_mm[2] >= self.workspace_mm[3]):
+            raise ValueError("measured workspace bounds required")
+
+
+class _MotionFailure(Exception):
+    def __init__(self, code: str, reason: str):
+        super().__init__(reason)
+        self.code = code
+        self.reason = reason
+
+
+class _MotionUnknown(Exception):
+    def __init__(self, code: str, reason: str):
+        super().__init__(reason)
+        self.code = code
+        self.reason = reason
+
+
+@contextmanager
+def _device_errors(error_code: str):
+    try:
+        yield
+    except _MotionUnknown:
+        # Observation also reads joints; preserve that more specific failure.
+        raise
+    except Exception as error:
+        raise _MotionUnknown(error_code, str(error)) from error
+
+
+class MotionExecutor:
+    """Execute one observe or known-coordinate sort command at a time.
+
+    A command id is reserved before any device call.  A failed or unknown
+    command therefore cannot be replayed by submitting the same id or by
+    replacing it with a new id.  ``request_stop`` closes admission for future
+    commands; it does not interrupt an already started physical sequence.
+    """
+
+    def __init__(
+        self,
+        kinematics: KinematicsClient,
+        actuator: Actuator,
+        config: MotionConfig,
+    ) -> None:
+        self.kinematics = kinematics
+        self.actuator = actuator
+        self.config = config
+        self._lock = Lock()
+        self._results: dict[str, MotionStatus] = {}
+        self._stop_requested = False
+        self._active_command_id: str | None = None
+        self._phase = ""
+        self.execution_count = 0
+
+    def request_stop(self) -> None:
+        """Prevent later goals from selecting a new device sequence."""
+        with self._lock:
+            self._stop_requested = True
+
+    def status(self, command_id: str) -> MotionStatus | None:
+        """Return the authoritative status retained for a command id."""
+        with self._lock:
+            return self._results.get(command_id)
+
+    def execute(
+        self,
+        command: MotionCommand,
+        *,
+        feedback: Callable[[MotionStatus], None] | None = None,
+    ) -> MotionStatus:
+        if not isinstance(command, MotionCommand):
+            raise TypeError("command must be a MotionCommand")
+
+        duplicate = self._reserve(command, feedback)
+        if duplicate is not None:
+            return duplicate
+
+        invalid_reason = self._validate_command(command)
+        if invalid_reason:
+            return self._finish(
+                command.command_id,
+                MotionStatus(
+                    command_id=command.command_id,
+                    state=MotionState.FAILED.value,
+                    error_code="invalid_command",
+                    reason=invalid_reason,
+                ),
+                feedback,
+            )
+        with self._lock:
+            stopped = self._stop_requested
+            busy = self._active_command_id is not None
+            if not stopped and not busy:
+                self._active_command_id = command.command_id
+                self._phase = ""
+        if stopped:
+            return self._finish(
+                command.command_id,
+                MotionStatus(
+                    command_id=command.command_id,
+                    state=MotionState.FAILED.value,
+                    error_code="stop_requested",
+                    reason="stop was requested before this command started",
+                ),
+                feedback,
+            )
+        if busy:
+            return self._finish(
+                command.command_id,
+                MotionStatus(
+                    command_id=command.command_id,
+                    state=MotionState.FAILED.value,
+                    error_code="busy",
+                    reason="another motion command is already executing",
+                ),
+                feedback,
+            )
+
+        self._emit(
+            feedback,
+            MotionStatus(command.command_id, MotionState.RUNNING.value),
+        )
+        with self._lock:
+            self.execution_count += 1
+        try:
+            try:
+                if command.action == MotionAction.OBSERVE.value:
+                    phase = self._observe(command.command_id, feedback)
+                else:
+                    phase = self._sort(command, feedback)
+                status = MotionStatus(
+                    command_id=command.command_id,
+                    state=MotionState.COMPLETED.value,
+                    phase=phase,
+                )
+            except _MotionFailure as error:
+                self._latch_review()
+                status = MotionStatus(
+                    command_id=command.command_id,
+                    state=MotionState.FAILED.value,
+                    phase=self._phase,
+                    error_code=error.code,
+                    reason=error.reason,
+                )
+            except _MotionUnknown as error:
+                self._latch_review()
+                status = MotionStatus(
+                    command_id=command.command_id,
+                    state=MotionState.UNKNOWN.value,
+                    phase=self._phase,
+                    error_code=error.code,
+                    reason=error.reason,
+                )
+            return self._finish(command.command_id, status, feedback)
+        finally:
+            with self._lock:
+                self._active_command_id = None
+
+    def _reserve(
+        self,
+        command: MotionCommand,
+        feedback: Callable[[MotionStatus], None] | None,
+    ) -> MotionStatus | None:
+        if not command.command_id:
+            return None
+        with self._lock:
+            previous = self._results.get(command.command_id)
+            if previous is None:
+                self._results[command.command_id] = MotionStatus(
+                    command_id=command.command_id,
+                    state=MotionState.ACCEPTED.value,
+                )
+                accepted = self._results[command.command_id]
+            else:
+                state = (MotionState.UNKNOWN.value
+                         if previous.state == MotionState.UNKNOWN.value
+                         else MotionState.FAILED.value)
+                duplicate = MotionStatus(
+                    command_id=command.command_id,
+                    state=state,
+                    error_code="duplicate_command_id",
+                    reason="command_id has already been submitted",
+                )
+                self._emit(feedback, duplicate)
+                return duplicate
+        self._emit(feedback, accepted)
+        return None
+
+    def _finish(
+        self,
+        command_id: str,
+        status: MotionStatus,
+        feedback: Callable[[MotionStatus], None] | None,
+    ) -> MotionStatus:
+        with self._lock:
+            self._results[command_id] = status
+        self._emit(feedback, status)
+        return status
+
+    def _latch_review(self) -> None:
+        # Once a sequence has started, every failure requires an explicit
+        # human decision before another command can cross the actuator seam.
+        with self._lock:
+            self._stop_requested = True
+
+    @staticmethod
+    def _emit(
+        feedback: Callable[[MotionStatus], None] | None,
+        status: MotionStatus,
+    ) -> None:
+        if feedback is None:
+            return
+        try:
+            feedback(status)
+        except Exception:
+            # Feedback is observational; it cannot change the safety result.
+            return
+
+    def _observe(
+        self,
+        command_id: str,
+        feedback: Callable[[MotionStatus], None] | None,
+    ) -> str:
+        self._move_observation(command_id, feedback)
+        return "returning_to_observe"
+
+    def _sort(self, command, feedback) -> str:
+        pick = command.pick_mm
+        if pick is None or command.bin_id not in self.config.bin_joints_deg:
+            raise _MotionFailure("invalid_command", "sort requires a point and taught bin")
+        xmin, xmax, ymin, ymax = self.config.workspace_mm
+        if (not xmin <= pick.x <= xmax or not ymin <= pick.y <= ymax
+                or abs(pick.z - self.config.plane_z_mm) > self.config.plane_tolerance_mm):
+            raise _MotionFailure("unsupported_plane", "point outside the verified planar workspace")
+        current = self._read_joints()
+        self._check_current_joints(current)
+        try:
+            # tar_z=0 selects the prototype planar solver. It is not physical Z.
+            solution = self.kinematics.solve(
+                (pick.x / 1000, pick.y / 1000, 0.0),
+                orientation_rpy_rad=self.config.orientation_rpy_rad,
+                current_joints_deg=current)
+        except TimeoutError as error:
+            raise _MotionUnknown("kinematics_timeout", str(error)) from error
+        except Exception as error:
+            raise _MotionUnknown("kinematics_communication", str(error)) from error
+        grip = self._check_solution(solution)
+        drop = self.config.bin_joints_deg[command.bin_id]
+        observe = self.config.observation_joints_deg
+        upright = lambda pose: (pose[0], 90.0, 90.0, 90.0, 90.0)
+        opened, closed = self.config.gripper_open_deg, self.config.gripper_closed_deg
+        # Same eleven combined six-servo writes as garbage_grap.py in the archive.
+        steps = [
+            (upright(observe), opened, 1000, "approaching"),
+            (upright(grip), opened, 1000, "approaching"),
+            (grip, opened, 1400, "gripping"),
+            (grip, closed, 800, "gripping"),
+            (upright(grip), closed, 1000, "lifting"),
+            (upright(drop), closed, 1000, "transferring"),
+            (drop, closed, 1400, "releasing"),
+            (drop, opened, 800, "releasing"),
+            (upright(drop), opened, 1000, "returning_to_observe"),
+            (upright(observe), opened, 1000, "returning_to_observe"),
+            (observe, opened, 1000, "returning_to_observe"),
+        ]
+        # Validate the entire path before sending any device command.
+        for joints, _, _, _ in steps:
+            self._check_current_joints(joints)
+        for joints, gripper, duration, phase in steps:
+            self._pose(command.command_id, joints, gripper, duration, phase, feedback)
+        return "returning_to_observe"
+
+    def _pose(self, command_id, joints, gripper, duration, phase, feedback):
+        self._phase = phase
+        self._emit(feedback, MotionStatus(command_id, "running", phase=phase))
+        with _device_errors("device_communication"):
+            self.actuator.move_pose(joints, gripper, duration)
+        self._verify_pose(joints)
+
+    def _verify_pose(self, expected):
+        actual = self._read_joints()
+        self._check_current_joints(actual)
+        if any(abs(a-b) > self.config.observation_tolerance_deg for a,b in zip(actual, expected)):
+            raise _MotionFailure("observation_pose_mismatch", "servo readback did not reach commanded pose")
+
+    def _move_observation(self, command_id, feedback):
+        observe = self.config.observation_joints_deg
+        self._pose(command_id, (observe[0], 90, 90, 90, 90),
+                   self.config.gripper_open_deg, 1000, "returning_to_observe", feedback)
+        self._pose(command_id, observe, self.config.gripper_open_deg,
+                   1000, "returning_to_observe", feedback)
+
+    def _set_gripper(self, angle_deg: float) -> None:
+        with _device_errors("device_communication"):
+            self.actuator.set_gripper(angle_deg)
+
+    def _read_joints(self) -> tuple[float, ...]:
+        with _device_errors("device_readback"):
+            values = tuple(float(value) for value in self.actuator.read_joints())
+        if len(values) != len(self.config.observation_joints_deg) or not all(
+            math.isfinite(value) for value in values
+        ):
+            raise _MotionUnknown("device_readback", "servo readback is invalid")
+        return values
+
+    def _check_solution(self, solution: KinematicsSolution) -> tuple[float, ...]:
+        if not isinstance(solution, KinematicsSolution):
+            raise _MotionFailure(
+                "invalid_kinematics_result", "kinematics adapter returned an unknown result"
+            )
+        if not solution.success:
+            if not solution.reason.strip():
+                raise _MotionFailure(
+                    "invalid_kinematics_result",
+                    "failed kinematics response must include a reason",
+                )
+            raise _MotionFailure(
+                "kinematics_failed", solution.reason or "kinematics reported failure"
+            )
+        try:
+            joints = tuple(float(value) for value in solution.joints_deg)
+        except (TypeError, ValueError) as error:
+            raise _MotionFailure(
+                "invalid_kinematics_result", "kinematics returned non-numeric joint values"
+            ) from error
+        if len(joints) != len(self.config.joint_limits_deg):
+            raise _MotionFailure(
+                "invalid_kinematics_result", "kinematics returned an unexpected joint count"
+            )
+        if not all(math.isfinite(value) for value in joints):
+            raise _MotionFailure(
+                "invalid_kinematics_result", "kinematics returned a non-finite joint value"
+            )
+        error = self._joint_limit_error(joints, "joint")
+        if error:
+            raise _MotionFailure("joint_limit", error)
+        return joints
+
+    def _check_current_joints(self, joints: tuple[float, ...]) -> None:
+        error = self._joint_limit_error(joints, "readback joint")
+        if error:
+            raise _MotionFailure("joint_limit", error)
+
+    def _joint_limit_error(
+        self, joints: tuple[float, ...], label: str
+    ) -> str | None:
+        for index, (value, (lower, upper)) in enumerate(
+            zip(joints, self.config.joint_limits_deg)
+        ):
+            if not lower <= value <= upper:
+                return f"{label} {index + 1} is outside its configured limit"
+        return None
+
+    @staticmethod
+    def _validate_command(command: MotionCommand) -> str:
+        if not command.command_id:
+            return "command_id is required"
+        if command.action not in (MotionAction.OBSERVE.value, MotionAction.SORT.value):
+            return "action must be observe or sort"
+        if command.action == MotionAction.OBSERVE.value:
+            if command.pick_mm is not None or command.bin_id:
+                return "observe does not accept pick_mm or bin_id"
+            return ""
+        if command.pick_mm is None or not command.pick_mm.is_finite():
+            return "sort requires a finite pick_mm point"
+        if not command.bin_id:
+            return "sort requires a bin_id"
+        return ""

@@ -17,7 +17,7 @@ from dofbot_info.action import Motion
 from dofbot_info.msg import Detection
 from dofbot_info.srv import BatchControl, BatchStatus, Kinemarics, Scan, SessionHeartbeat
 
-from .contracts import MotionCommand, PointMm
+from .contracts import motion_command_from_goal
 from .substitute import SubstituteMotionExecutor
 
 
@@ -34,7 +34,7 @@ class SubstituteSortingNode(Node):
         self.delay_lock = Lock()
         self.pending_delays = set()
         self.stopping = False
-        self.stopped = Future()
+        self.stopped = None
         self.group = ReentrantCallbackGroup()
         self.batch_lock = Lock()
         self.batches = {batch_id: {
@@ -54,6 +54,7 @@ class SubstituteSortingNode(Node):
 
     def control(self, request, response):
         # This in-memory fixture exercises the wire contract; it never schedules motion.
+        response.request_id = request.request_id
         if not request.session_id:
             response.reason = "session_id is required"
             return response
@@ -131,7 +132,7 @@ class SubstituteSortingNode(Node):
                 return False
             if duration <= 0:
                 return True
-            done = Future()
+            done = Future(executor=self.executor)
             timer = self.create_timer(duration, finish, callback_group=self.group)
             self.pending_delays.add(done)
 
@@ -147,12 +148,17 @@ class SubstituteSortingNode(Node):
     def stop(self):
         """Settle fixture delays; wait for this future before stopping the executor."""
         with self.delay_lock:
+            if self.stopped is None:
+                self.stopped = Future(executor=self.executor)
             self.stopping = True
             for done in self.pending_delays:
                 if not done.done():
                     done.set_result(False)
             if not self.pending_delays:
                 self.stopped.set_result(None)
+            executor = self.executor
+        if executor is not None:
+            executor.wake()
         return self.stopped
 
     async def scan(self, request, response):
@@ -183,14 +189,7 @@ class SubstituteSortingNode(Node):
         return response
 
     async def execute_motion(self, goal_handle):
-        request = goal_handle.request
-        pick = request.pick_mm[0] if request.pick_mm else None
-        command = MotionCommand(
-            command_id=request.command_id,
-            action=request.action,
-            pick_mm=PointMm(pick.x, pick.y, pick.z) if pick is not None else None,
-            bin_id=request.bin_id,
-        )
+        command = motion_command_from_goal(goal_handle.request)
         for state in ("accepted", "running"):
             goal_handle.publish_feedback(Motion.Feedback(
                 command_id=command.command_id, state=state,

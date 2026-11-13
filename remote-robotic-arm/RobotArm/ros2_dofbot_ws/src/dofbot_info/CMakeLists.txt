@@ -16,11 +16,16 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/PointMm.msg"
   "msg/Detection.msg"
   "msg/BatchEvent.msg"
+  "msg/DeviceReadiness.msg"
   "srv/Kinemarics.srv"
   "srv/Scan.srv"
   "srv/BatchControl.srv"
   "srv/BatchStatus.srv"
   "srv/SessionHeartbeat.srv"
+  "srv/ControlRequestStatus.srv"
+  "srv/ControlRequestResolve.srv"
+  "srv/ControlSession.srv"
+  "srv/RuntimeReadiness.srv"
   "action/Motion.action"
   DEPENDENCIES action_msgs
 )

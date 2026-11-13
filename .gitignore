@@ -24,5 +24,28 @@
 /.aws/
 /artifacts/
 /dist/
+# Backend runtime evidence belongs outside source control.
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite.writer.lock
 *.pem
 *.key
+
+# Offline vision assets and local training environments.
+.idea/
+.environment-setup/
+.tools/
+.ipynb_checkpoints/
+pytest-cache-files-*/
+vision/sample_data/
+vision/runs/
+datasets/
+*.pt
+*.onnx
+*.om
+
+# Vue source is tracked; dependencies and local outputs are reproducible.
+**/node_modules/
+**/web/dist/
+**/web/output/

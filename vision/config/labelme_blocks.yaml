@@ -1,0 +1,19 @@
+labels:
+  - red
+  - green
+  - blue
+  - yellow
+validate_label: exact
+sort_labels: false
+with_image_data: false
+auto_save: true
+keep_prev: false
+shape_color:
+  mode: by_label
+  by_label:
+    colors:
+      red: [255, 0, 0]
+      green: [0, 180, 0]
+      blue: [0, 90, 255]
+      yellow: [220, 180, 0]
+    fallback: [0, 255, 0]

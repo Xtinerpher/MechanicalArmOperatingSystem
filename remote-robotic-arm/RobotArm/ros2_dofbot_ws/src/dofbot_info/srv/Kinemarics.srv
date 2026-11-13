@@ -15,6 +15,7 @@ string  kin_name
 bool success
 string reason
 # Checked IK result in servo degrees, with five pose joints; gripper is separate.
+# success=false and a non-empty reason are required when solving fails.
 float64[] joints
 # Legacy scalar fields remain for course callers; the sorting client uses joints.
 float64 joint1

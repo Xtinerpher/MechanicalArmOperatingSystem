@@ -1,0 +1,403 @@
+"""Real scan archives, planar mapping, action strategy and temporary SQLite."""
+
+from dataclasses import asdict
+import json
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+try:
+    import cv2
+    import numpy as np
+    import PIL
+except ImportError:
+    raise unittest.SkipTest("requires vision dependencies and Pillow")
+
+from dofbot_sorting.arm_device import DryRunActuator
+from dofbot_sorting.backend_contracts import Control, utc_now
+from dofbot_sorting.control import CoordinatorControl
+from dofbot_sorting.coordinator import BatchCoordinator
+from dofbot_sorting.contracts import MotionStatus
+from dofbot_sorting.images import FileImageStore
+from dofbot_sorting.localization import Localizer
+from dofbot_sorting.motion import MotionConfig, MotionExecutor, KinematicsSolution
+from dofbot_sorting.storage import Queries, Store, initialize_database
+from dofbot_sorting.vision import VisionScanner
+from dofbot_sorting.vision_config import VisionConfig
+
+
+class Transport:
+    def __init__(self, root):
+        self.colors = ["red", "green", "blue", "yellow"]
+        self.config = VisionConfig.load(
+            Path(__file__).resolve().parents[1] / "config/vision.synthetic.json"
+        )
+        self.scanner = VisionScanner(
+            lambda: np.zeros((480, 640, 3), np.uint8),
+            self.infer,
+            FileImageStore(root),
+            config=self.config,
+            model_version="fixture-model",
+        )
+        config = MotionConfig(
+            (90,) * 5,
+            {b: (90,) * 5 for b in ("harmful", "kitchen", "recyclable", "other")},
+            ((0, 180),) * 5,
+            1,
+            20,
+            133,
+            (0, 0, 0),
+            (-160, 160, 0, 240),
+            30,
+            1,
+        )
+        self.actuator = DryRunActuator((90,) * 5)
+        self.executor = MotionExecutor(self, self.actuator, config)
+        self.commands, self.scans = [], []
+        self.on_scan = lambda: None
+        self.on_motion = lambda command: None
+        self.early_result = False
+        self.outcome = None
+
+    def solve(self, *a, **k):
+        return KinematicsSolution(True, (90,) * 5)
+
+    def infer(self, tensor):
+        rows = []
+        for i, color in enumerate(self.colors):
+            row = [100 + i * 100, 200, 20, 20, 0.99, 0, 0, 0, 0]
+            row[5 + ["red", "green", "blue", "yellow"].index(color)] = 0.99
+            rows.append(row)
+        return np.array([rows], dtype=np.float32).reshape(1, -1, 9)
+
+    def scan(self, batch_id, scan_id):
+        self.scans.append(scan_id)
+        response = self.scanner.scan(batch_id, scan_id)
+        self.on_scan()
+        return response
+
+    def motion(self, command, *, submitted, feedback, result):
+        self.commands.append(command)
+        self.on_motion(command)
+        if not self.early_result:
+            submitted()
+        status = self.outcome or self.executor.execute(command)
+        if status.command_id != command.command_id:
+            status = MotionStatus(
+                command.command_id, status.state, reason=status.reason
+            )
+        result(status)
+        if self.early_result:
+            submitted()
+        if command.action == "sort" and status.state == "completed":
+            color = {
+                "harmful": "red",
+                "kitchen": "green",
+                "recyclable": "blue",
+                "other": "yellow",
+            }[command.bin_id]
+            if color in self.colors:
+                self.colors.remove(color)
+        return status
+
+
+class CoordinatorTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.database = self.root / "records.sqlite"
+        initialize_database(self.database)
+        self.store = Store(self.database)
+        self.queries = Queries(self.database)
+        self.clock = [100.0]
+
+        def probe():
+            now = utc_now()
+            return {
+                "ready": True,
+                "checked_at": now,
+                "placement_instructions": ["software fixture"],
+                "devices": [
+                    {"id": d, "ready": True, "checked_at": now, "reason": "fixture"}
+                    for d in ("camera", "inference", "arm", "calibration", "storage")
+                ],
+            }
+
+        self.control = CoordinatorControl(
+            self.store, probe=probe, monotonic=lambda: self.clock[0]
+        )
+        self.control.session("query", "page")
+        self.control.session("claim", "page")
+        self.transport = Transport(self.root / "images")
+        self.coordinator = BatchCoordinator(
+            self.control,
+            self.transport,
+            Localizer(self.transport.config.calibration),
+            self.root / "images",
+            config_sha256=self.transport.config.sha256,
+            model_version="fixture-model",
+            adoption_threshold=0.5,
+        )
+
+    def start(self, colors=("red",)):
+        response = self.control.control(Control("start", "page", "start", colors))
+        self.assertTrue(response["accepted"])
+        self.batch_id = response["batch_id"]
+
+    def stop(self):
+        self.control.control(Control("stop", "page", "stop", batch_id=self.batch_id))
+
+    def test_four_color_batch_uses_new_archives_and_persists_every_command(self):
+        self.start(("red", "green", "blue", "yellow"))
+        for _ in range(5):
+            self.coordinator.step()
+        batch = self.queries.batch(self.batch_id)
+        self.assertEqual(self.coordinator.fault, "")
+        self.assertEqual(batch["state"], "completed")
+        self.assertEqual(len(self.transport.scans), 4)
+        self.assertEqual(len(set(self.transport.scans)), 4)
+        self.assertEqual(
+            [c.action for c in self.transport.commands], ["observe", "sort"] * 4
+        )
+        self.assertEqual(len(self.transport.actuator.commands), 52)
+        with self.store.connection() as conn:
+            self.assertEqual(
+                conn.execute(
+                    "SELECT count(*) FROM motions WHERE submission='terminal'"
+                ).fetchone()[0],
+                8,
+            )
+
+    def test_missing_color_is_rechecked_once_then_skipped_with_stable_target(self):
+        self.transport.colors = []
+        self.start()
+        target = self.queries.batch(self.batch_id)["targets"][0]["target_id"]
+        for _ in range(3):
+            self.coordinator.step()
+        batch = self.queries.batch(self.batch_id)
+        self.assertEqual(batch["state"], "completed_with_skips")
+        self.assertEqual(batch["targets"][0]["target_id"], target)
+        self.assertEqual(batch["targets"][0]["recheck_count"], 1)
+        self.assertEqual(len(self.transport.scans), 2)
+        self.assertTrue(all(c.action == "observe" for c in self.transport.commands))
+        self.assertEqual(batch["targets"][0]["scan_id"], self.transport.scans[-1])
+
+    def test_low_score_gets_one_recheck_without_motion_adoption(self):
+        original = self.transport.scanner.inference
+
+        def low(tensor):
+            rows = original(tensor)
+            rows[:, :, 4] = 0.3
+            return rows
+
+        self.transport.scanner.inference = low
+        self.start()
+        for _ in range(3):
+            self.coordinator.step()
+        self.assertEqual(
+            self.queries.batch(self.batch_id)["state"], "completed_with_skips"
+        )
+        self.assertEqual(len(self.transport.scans), 2)
+        self.assertTrue(all(c.action == "observe" for c in self.transport.commands))
+
+    def test_same_color_ambiguity_gets_one_recheck(self):
+        original = self.transport.scanner.inference
+
+        def ambiguous(tensor):
+            rows = original(tensor)
+            other = rows.copy()
+            other[:, :, 1] += 100
+            return np.concatenate((rows, other), axis=1)
+
+        self.transport.scanner.inference = ambiguous
+        self.start()
+        for _ in range(3):
+            self.coordinator.step()
+        batch = self.queries.batch(self.batch_id)
+        self.assertEqual(batch["state"], "completed_with_skips")
+        self.assertIn("multiple", batch["targets"][0]["reason"])
+        self.assertEqual(len(self.transport.scans), 2)
+
+    def test_outside_box_is_not_clipped_or_sent(self):
+        original = self.transport.scanner.inference
+
+        def outside(tensor):
+            rows = original(tensor)
+            rows[:, :, 0] = -10
+            return rows
+
+        self.transport.scanner.inference = outside
+        self.start()
+        for _ in range(3):
+            self.coordinator.step()
+        batch = self.queries.batch(self.batch_id)
+        self.assertEqual(batch["state"], "completed_with_skips")
+        self.assertLess(batch["latest_scan"]["detections"][0]["bbox_px"][0], 0)
+        self.assertTrue(all(c.action == "observe" for c in self.transport.commands))
+
+    def test_scan_timeout_keeps_unresolved_scan_and_never_retries(self):
+        self.start()
+        with patch.object(
+            self.transport, "scan", side_effect=TimeoutError("late scan")
+        ) as scan:
+            self.coordinator.step()
+            self.coordinator.step()
+            self.assertEqual(scan.call_count, 1)
+        batch = self.queries.batch(self.batch_id)
+        self.assertEqual(batch["state"], "needs_review")
+        self.assertIsNone(batch["latest_scan"])
+        with self.store.connection() as conn:
+            self.assertEqual(
+                conn.execute(
+                    "SELECT count(*) FROM scans WHERE status IS NULL"
+                ).fetchone()[0],
+                1,
+            )
+
+    def test_failed_sort_stops_remaining_targets(self):
+        self.start(("red", "green"))
+        self.transport.on_scan = lambda: setattr(
+            self.transport,
+            "outcome",
+            MotionStatus("fixture", "failed", reason="invalid IK"),
+        )
+        self.coordinator.step()
+        self.coordinator.step()
+        batch = self.queries.batch(self.batch_id)
+        self.assertEqual(batch["state"], "needs_review")
+        self.assertEqual([t["state"] for t in batch["targets"]].count("failed"), 1)
+        self.assertEqual(len(self.transport.commands), 2)
+
+    def test_stop_after_submission_waits_for_terminal_and_blocks_next_scan(self):
+        self.start()
+        original = self.transport.motion
+
+        def moving(command, *, submitted, feedback, result):
+            def accepted():
+                submitted()
+                self.stop()
+                self.assertEqual(self.queries.batch(self.batch_id)["state"], "stopping")
+
+            return original(
+                command, submitted=accepted, feedback=feedback, result=result
+            )
+
+        self.transport.motion = moving
+        self.coordinator.step()
+        self.coordinator.step()
+        self.assertEqual(self.queries.batch(self.batch_id)["state"], "stopped")
+        self.assertEqual(self.transport.scans, [])
+        self.assertEqual(len(self.transport.commands), 1)
+
+    def test_restart_recovers_sent_observation_as_unknown_without_replay(self):
+        self.start()
+        self.store.prepare_motion(self.batch_id, "interrupted", "observe")
+        self.store.motion_stage("interrupted", "sending")
+        restarted = CoordinatorControl(Store(self.database))
+        scheduler = BatchCoordinator(
+            restarted,
+            self.transport,
+            self.coordinator.localizer,
+            self.root / "images",
+            config_sha256=self.transport.config.sha256,
+            model_version="fixture-model",
+            adoption_threshold=0.5,
+        )
+        scheduler.step()
+        self.assertEqual(self.queries.batch(self.batch_id)["state"], "needs_review")
+        self.assertEqual(self.transport.commands, [])
+        with self.store.connection() as conn:
+            self.assertEqual(
+                conn.execute(
+                    "SELECT state FROM motions WHERE command_id='interrupted'"
+                ).fetchone()[0],
+                "unknown",
+            )
+
+    def test_stop_during_scan_archives_late_response_and_never_sorts(self):
+        self.start()
+        self.transport.on_scan = self.stop
+        self.coordinator.step()
+        batch = self.queries.batch(self.batch_id)
+        self.assertEqual(batch["state"], "stopped")
+        self.assertEqual(batch["latest_scan"]["status"], "OK")
+        self.assertEqual(len(self.transport.commands), 1)
+
+    def test_lease_expiry_during_scan_prevents_next_motion(self):
+        self.start()
+        self.transport.on_scan = lambda: self.clock.__setitem__(0, 111)
+        self.coordinator.step()
+        self.assertEqual(self.queries.batch(self.batch_id)["state"], "stopped")
+        self.assertEqual(len(self.transport.commands), 1)
+
+    def test_terminal_before_submission_ack_does_not_regress(self):
+        self.start()
+        self.transport.early_result = True
+        for _ in range(2):
+            self.coordinator.step()
+        self.assertEqual(self.coordinator.fault, "")
+        self.assertEqual(self.queries.batch(self.batch_id)["state"], "completed")
+
+    def test_sending_is_durable_before_any_transport_call(self):
+        self.start()
+
+        def check(command):
+            with self.store.connection() as conn:
+                self.assertEqual(
+                    conn.execute(
+                        "SELECT submission FROM motions WHERE command_id=?",
+                        (command.command_id,),
+                    ).fetchone()[0],
+                    "sending",
+                )
+
+        self.transport.on_motion = check
+        self.coordinator.step()
+        self.assertEqual(self.coordinator.fault, "")
+
+    def test_sending_write_failure_never_calls_transport(self):
+        self.start()
+        with patch.object(
+            self.store,
+            "motion_stage",
+            side_effect=sqlite3.OperationalError("disk full"),
+        ):
+            self.coordinator.step()
+        self.assertTrue(self.coordinator.fault)
+        self.assertEqual(self.transport.commands, [])
+
+    def test_unknown_observation_stops_and_does_not_scan_or_replay(self):
+        self.start()
+        self.transport.outcome = MotionStatus("fixture", "unknown", reason="link lost")
+        self.coordinator.step()
+        self.coordinator.step()
+        self.assertEqual(self.queries.batch(self.batch_id)["state"], "needs_review")
+        self.assertEqual(len(self.transport.commands), 1)
+        self.assertEqual(self.transport.scans, [])
+
+    def test_wrong_config_archive_blocks_localization(self):
+        self.start()
+        self.coordinator.config_sha256 = "b" * 64
+        self.coordinator.step()
+        self.assertEqual(self.queries.batch(self.batch_id)["state"], "needs_review")
+        self.assertEqual(len(self.transport.commands), 1)
+
+    def test_capture_failure_is_archived_and_blocks_batch(self):
+        self.start()
+        self.transport.scanner.camera = lambda: (_ for _ in ()).throw(
+            OSError("camera lost")
+        )
+        self.coordinator.step()
+        batch = self.queries.batch(self.batch_id)
+        self.assertEqual(batch["state"], "needs_review")
+        self.assertEqual(batch["latest_scan"]["status"], "CAPTURE_ERROR")
+        self.assertIsNone(batch["latest_scan"]["captured_at"])
+
+
+if __name__ == "__main__":
+    unittest.main()

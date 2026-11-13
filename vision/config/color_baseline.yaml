@@ -1,0 +1,24 @@
+min_area_px: 300
+
+morphology:
+  kernel_size: 3
+
+colors:
+  red:
+    ranges:
+      - lower: [0, 90, 60]
+        upper: [10, 255, 255]
+      - lower: [170, 90, 60]
+        upper: [179, 255, 255]
+  yellow:
+    ranges:
+      - lower: [18, 90, 60]
+        upper: [37, 255, 255]
+  green:
+    ranges:
+      - lower: [38, 90, 60]
+        upper: [88, 255, 255]
+  blue:
+    ranges:
+      - lower: [89, 90, 60]
+        upper: [135, 255, 255]

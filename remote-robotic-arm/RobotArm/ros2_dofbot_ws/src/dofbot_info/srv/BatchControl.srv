@@ -4,8 +4,13 @@ string[] expected_colors
 string batch_id
 string session_id
 string review_note
+# Issue #26 v2: all callers and servers must rebuild together.
+string request_id
 ---
 bool accepted
 string batch_id
 string state
 string reason
+string request_id
+# Empty for business decisions; forbidden/request_conflict/invalid_request for protocol errors.
+string error_code

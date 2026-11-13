@@ -1,0 +1,11 @@
+{
+  "routes": {
+    "snapshot": "/api/v1/snapshot",
+    "history": "/api/v1/batches",
+    "batch": "/api/v1/batch",
+    "control": "/api/v1/control",
+    "heartbeat": "/api/v1/heartbeat"
+  },
+  "requestTimeoutMs": 6000,
+  "pollIntervalMs": 1000
+}
