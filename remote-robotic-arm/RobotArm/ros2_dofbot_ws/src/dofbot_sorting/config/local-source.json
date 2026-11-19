@@ -1,7 +1,10 @@
 {
   "kind": "source_snapshot",
-  "source_zip_sha256": "5a7587eba9f95339747db1eeaa13246971a4dc155068ae5958411114cc4d7028",
-  "conditions": "Historical archive only; current physical plane, workspace and joint limits are unverified. Not a runnable measured configuration.",
+  "source_archive": "Robotic-Arm-Prototype-0.1.1.tar.gz",
+  "source_archive_sha256": "625e1fe3f65607cee5841b2b69d38dc9450138331b2aed4c7aee8a32ffcdeefc",
+  "conditions": "Prototype observation recorded on 2026-11-18. The integrated runtime still requires measured profiles for the physical plane, workspace and joint limits.",
+  "source_corners_sha256": "10c2a6874b5f89a6630601c086ee7c00bea1aee739e8d62fc0dca68020285907",
+  "calibration_threshold": 129,
   "raw_size": [
     640,
     480
@@ -12,36 +15,36 @@
   ],
   "source_corners": [
     [
-      529,
-      21
+      526,
+      19
     ],
     [
-      78,
-      45
+      68,
+      40
     ],
     [
-      17,
-      450
+      7,
+      466
     ],
     [
-      622,
-      412
+      628,
+      425
     ]
   ],
   "raw_to_image": [
     [
-      1.474221123910534,
-      0.22204318162603107,
-      -124.98119083819304
+      1.4233671151321758,
+      0.2038154789273773,
+      -104.94158298608306
     ],
     [
-      0.08905260315475202,
-      1.673446834283046,
-      -82.25121058880772
+      0.07331588104530642,
+      1.5989844532738247,
+      -68.94485804203383
     ],
     [
-      2.2418134168209638e-05,
-      0.0008894945699878757,
+      -9.127446937915121e-06,
+      0.0008794964975527411,
       1.0
     ]
   ],
@@ -66,8 +69,8 @@
   "plane_z_mm": null,
   "workspace_mm": null,
   "observing_joints_deg": [
-    87,
-    124,
+    86,
+    133,
     0,
     0,
     90

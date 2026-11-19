@@ -2,10 +2,12 @@
 
 来源为用户指定压缩包，SHA256 为 `5a7587eba9f95339747db1eeaa13246971a4dc155068ae5958411114cc4d7028`。正式应用没有引入第二套原型主循环、相机拥有者或动作进程。
 
+2026-11-19 更新使用 `Robotic-Arm-Prototype-0.1.1.tar.gz`，SHA256 为 `625e1fe3f65607cee5841b2b69d38dc9450138331b2aed4c7aee8a32ffcdeefc`。新版观察位和四角作为成套来源写入 `config/local-source.json`。板面尺寸、XY 偏移、桶位、普通 IK 和十一步抓放顺序与原包相同。原型的现场记录覆盖一个绿色积木位置，正式系统需要独立验证。
+
 ## 文件对应
 
 - 原 `geometry.py` 的四角点透视矩阵和 BoardCoordinates，分别由 `preprocess.rectify_image`、配置及 `localization.Localizer` 表达。历史参数在应用 `config/local-source.json`。
-- 原 `garbage_grap.py` 的 observe 两步、抓放十一步、夹爪及持续时间，由 `motion.MotionExecutor` 通过 combined move_pose 执行。增加每阶段真实姿态回读和失败阻断，不更改本地关节顺序。
+- `motion.MotionExecutor` 通过六舵机联合指令执行观察和抓放。观察位与夹爪回读均已到位时跳过两步归位。所有运动阶段核对六路回读，出现异常时停止后续动作，等待现场检查。
 - 原 `dofbot_server.cpp`、运动学头文件、URDF 和 AArch64 原生库作为数学来源；服务补齐 success/reason/joints，与团队生成类型一致。服务仍名为 trial_service，启动时 remap 至 /kinematics。
 - 公共 Motion.action 不变。颜色桶映射保留 harmful/kitchen/recyclable/other。
 

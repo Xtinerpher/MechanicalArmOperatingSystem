@@ -11,6 +11,7 @@
 | FastAPI、会话、SQLite | `9f2165d1645d7faf0d4043cb05be47f54ffcad58` |
 | Vue 页面 | `0ef4a4fc20e09d86a9a1ff3e76f97cfe162ba7e6` |
 | 本地定位、IK、示教抓放 | `Robotic-Arm-Prototype-main.zip`，SHA256 `5a7587eba9f95339747db1eeaa13246971a4dc155068ae5958411114cc4d7028` |
+| 观察位标定及六路回读更新 | `Robotic-Arm-Prototype-0.1.1.tar.gz`，SHA256 `625e1fe3f65607cee5841b2b69d38dc9450138331b2aed4c7aee8a32ffcdeefc` |
 
 正式包位于 `remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/`：`dofbot_info` 保存生成接口，`dofbot_sorting` 保存应用，`dofbot_moveit` 保存数学服务和 AArch64 原生资源。`vision/` 保存离线训练及推理资产。未使用 main 作为整合来源。
 
@@ -96,13 +97,14 @@ export PYTHONPATH="$PWD/remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_so
 | `motion.observation_joints_deg` | 五个关节的观察位，度 |
 | `motion.bin_joints_deg` | harmful/kitchen/recyclable/other 的五关节示教姿态 |
 | `motion.joint_limits_deg` | 五组实测下限、上限，度 |
-| `motion.observation_tolerance_deg` | 每阶段姿态回读容差，度 |
+| `motion.observation_tolerance_deg` | 扫描前六路回读容差，度，最大采用 1° |
+| `motion.stage_tolerance_deg` | 可选，其他运动阶段的六路回读容差，度。省略时沿用原配置中的 `observation_tolerance_deg`。0.1.1 原型采用 5°，现场配置以实测为准。 |
 | `motion.gripper_open_deg` / `gripper_closed_deg` | 已核验的开闭角度 |
 | `motion.orientation_rpy_rad` | 三个求解姿态参数，弧度 |
 | `motion.workspace_mm` | xmin/xmax/ymin/ymax，必须与视觉配置相同 |
 | `motion.plane_z_mm` / `plane_tolerance_mm` | 基座物理平面高度及允许误差，毫米 |
 
-观察姿态、平面、工作区和视觉摘要必须对应。阈值与调用预算在命令中显式提供，不能用未测量的 5 秒当作充分预算。普通 IK 的 tar_z=0 是求解模式，不是实际平面高度。每次抓放只逆解一次，再执行本地十一步关节序列；观察为两步。抓放命令持续时间合计 11.4 秒，加每步 0.2 秒等待共 13.6 秒，尚不含逆解、读回和通信。
+观察姿态、平面、工作区和视觉摘要必须对应。观察请求先核对五个关节及夹爪。已经到位时直接允许采集新帧，需要归位时走两步并按观察容差核对终点。普通 IK 的 `tar_z=0` 选择平面求解模式，公共坐标保留实测平面高度。每次抓放只逆解一次，再执行十一步关节序列。指令时长合计 11.4 秒，每步增加 0.2 秒等待，六路读回另有每路 0.12 秒等待。需要在 Atlas 上测量完整请求时长，再设置观察、抓放和扫描超时。任何读回异常都会停止后续阶段并进入人工核查。
 
 ## Atlas 上不发送实体运动的下一层验证
 

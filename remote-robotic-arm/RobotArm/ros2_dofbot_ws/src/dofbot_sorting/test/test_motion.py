@@ -1,3 +1,4 @@
+from dataclasses import replace
 import math
 from types import SimpleNamespace
 import unittest
@@ -33,7 +34,7 @@ class FakeKinematics:
 class FakeActuator:
     def __init__(self, fail_on_move=None, readback=None):
         self.fail_on_move = fail_on_move
-        self.readback = tuple(readback or (90.0,) * 5)
+        self.readback = tuple(readback) if readback is not None else (90.0,) * 5 + (20.0,)
         self.moves = []
         self.gripper = []
         self.reads = 0
@@ -47,7 +48,7 @@ class FakeActuator:
         self.gripper.append(gripper_deg)
         self.poses.append((tuple(joints_deg), gripper_deg, duration_ms))
         if not self.fixed_readback:
-            self.readback = tuple(joints_deg)
+            self.readback = (*joints_deg, gripper_deg)
 
     def set_gripper(self, angle_deg):
         self.gripper.append(float(angle_deg))
@@ -189,8 +190,19 @@ class MotionExecutorTests(unittest.TestCase):
             ((90,90,90,90,90),20,1000),
         ])
 
-    def test_observe_moves_and_requires_pose_readback(self):
+    def test_observe_preserves_pose_at_quantized_tolerance(self):
+        actuator = FakeActuator(readback=(89, 90, 90, 90, 91, 21))
+        executor = MotionExecutor(FakeKinematics(), actuator, motion_config())
+
+        status = executor.execute(MotionCommand("observe-in-place", "observe"))
+
+        self.assertEqual(status.state, "completed")
+        self.assertEqual(actuator.poses, [])
+        self.assertEqual(actuator.reads, 1)
+
+    def test_observe_moves_when_only_gripper_is_outside_tolerance(self):
         actuator = FakeActuator()
+        actuator.readback = (90.0,) * 5 + (22.0,)
         executor = MotionExecutor(FakeKinematics(), actuator, motion_config())
 
         status = executor.execute(MotionCommand("observe-1", "observe"))
@@ -198,7 +210,69 @@ class MotionExecutorTests(unittest.TestCase):
         self.assertEqual(status.state, MotionState.COMPLETED.value)
         self.assertEqual(status.phase, "returning_to_observe")
         self.assertEqual(actuator.moves, [(90.0,) * 5] * 2)
-        self.assertEqual(actuator.reads, 2)
+        self.assertEqual(actuator.reads, 3)
+
+    def test_observe_with_invalid_readback_sends_no_commands(self):
+        for readback, code in (
+            ((90,) * 5, "device_readback"),
+            ((90,) * 5 + (math.nan,), "device_readback"),
+            ((90,) * 5 + (181,), "joint_limit"),
+        ):
+            with self.subTest(readback=readback):
+                actuator = FakeActuator(readback=readback)
+                executor = MotionExecutor(FakeKinematics(), actuator, motion_config())
+                status = executor.execute(MotionCommand("bad-observe", "observe"))
+                self.assertEqual(status.error_code, code)
+                self.assertEqual(actuator.poses, [])
+
+    def test_observe_must_finish_within_observation_tolerance(self):
+        config = replace(motion_config(), stage_tolerance_deg=5.0)
+        actuator = FakeActuator(readback=(90,) * 5 + (23,))
+        executor = MotionExecutor(FakeKinematics(), actuator, config)
+        status = executor.execute(MotionCommand("imprecise-observe", "observe"))
+        self.assertEqual(status.error_code, "observation_pose_mismatch")
+        self.assertEqual(len(actuator.poses), 2)
+
+    def test_sort_stops_at_gripper_mismatch_without_resending(self):
+        clock = FakeClock()
+        arm = DelayedArm(clock, (90,) * 5)
+        original_read = arm.Arm_serial_servo_read
+        with (
+            patch("time.sleep", side_effect=clock.sleep),
+            patch.object(arm, "Arm_serial_servo_read",
+                         side_effect=lambda index: 20 if index == 6 else original_read(index)),
+        ):
+            actuator = ArmLibActuator(arm=arm, move_duration_ms=700)
+            executor = MotionExecutor(
+                FakeKinematics(), actuator, replace(motion_config(), stage_tolerance_deg=5.0)
+            )
+            status = executor.execute(
+                MotionCommand("gripper-stuck", "sort", PointMm(10, 20, 30), "harmful")
+            )
+        self.assertEqual(status.state, "failed")
+        self.assertEqual(status.phase, "gripping")
+        self.assertIn("servo 6", status.reason)
+        self.assertEqual(len(arm.writes), 4)
+
+    def test_rounding_is_checked_before_writing(self):
+        actuator = FakeActuator()
+        kinematics = FakeKinematics(KinematicsSolution(True, (99.51, 90, 90, 90, 90)))
+        config = replace(motion_config(), joint_limits_deg=((0, 99.6),) + ((0, 180),) * 4)
+        status = MotionExecutor(kinematics, actuator, config).execute(
+            MotionCommand("rounded-outside", "sort", PointMm(10, 20, 30), "harmful")
+        )
+        self.assertEqual(status.error_code, "joint_limit")
+        self.assertEqual(actuator.poses, [])
+
+    def test_readback_compares_with_the_rounded_target(self):
+        actuator = FakeActuator()
+        kinematics = FakeKinematics(KinematicsSolution(True, (89.6, 31.5, 48.5, 56.4, 88)))
+        config = replace(motion_config(), stage_tolerance_deg=0)
+        status = MotionExecutor(kinematics, actuator, config).execute(
+            MotionCommand("rounded-target", "sort", PointMm(10, 20, 30), "harmful")
+        )
+        self.assertEqual(status.state, "completed")
+        self.assertEqual(actuator.poses[2], ((90, 32, 48, 56, 88), 20, 1400))
 
     def test_observe_waits_before_reading_a_pose_that_is_still_moving(self):
         clock = FakeClock()
@@ -243,7 +317,7 @@ class MotionExecutorTests(unittest.TestCase):
         self.assertEqual(actuator.moves, [])
 
     def test_out_of_range_readback_blocks_kinematics_and_latches_review(self):
-        actuator = FakeActuator(readback=(181.0,) + (90.0,) * 4)
+        actuator = FakeActuator(readback=(181.0,) + (90.0,) * 4 + (20,))
         kinematics = FakeKinematics()
         executor = MotionExecutor(kinematics, actuator, motion_config())
 
@@ -314,6 +388,7 @@ class MotionExecutorTests(unittest.TestCase):
             for error_type in (TimeoutError, ConnectionError, OSError, RuntimeError):
                 with self.subTest(operation=operation, error_type=error_type):
                     actuator = FakeActuator()
+                    actuator.readback = (89.0,) * 5 + (25.0,)
                     executor = MotionExecutor(FakeKinematics(), actuator, motion_config())
                     command = MotionCommand("device-error", action)
                     if action == "sort":
@@ -360,6 +435,7 @@ class MotionExecutorTests(unittest.TestCase):
 
     def test_duplicate_command_id_is_rejected_before_second_execution(self):
         actuator = FakeActuator()
+        actuator.readback = (80.0,) * 5 + (20.0,)
         executor = MotionExecutor(FakeKinematics(), actuator, motion_config())
         command = MotionCommand("same", "observe")
 
@@ -380,7 +456,7 @@ class MotionExecutorTests(unittest.TestCase):
         self.assertEqual(actuator.moves, [])
 
     def test_readback_mismatch_stops_at_the_first_stage(self):
-        actuator=FakeActuator(readback=(80,)*5)
+        actuator=FakeActuator(readback=(80,)*5 + (20,))
         result=MotionExecutor(FakeKinematics(),actuator,motion_config()).execute(
             MotionCommand("mismatch","observe"))
         self.assertEqual(result.state,"failed")

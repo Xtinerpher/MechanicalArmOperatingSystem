@@ -98,7 +98,7 @@ class MotionActionNode(Node):
             mode = self.execution_mode
             self.execution_mode = mode
             if mode == "dry-run":
-                actuator = DryRunActuator(config.observation_joints_deg)
+                actuator = DryRunActuator(config.observation_joints_deg, config.gripper_open_deg)
             elif mode == "real":
                 if profile_path is None:
                     raise ValueError("real mode requires verified current physical configuration")
@@ -130,7 +130,7 @@ class MotionActionNode(Node):
             with executor._lock:
                 if executor._stop_requested or executor._active_command_id is not None:
                     raise ValueError("motion busy or review gate latched")
-            executor._check_current_joints(executor._read_joints())
+                executor._read_joints()
             response.success = bool(self.profile_sha256)
             response.message = json.dumps({"mode": self.execution_mode, "motion_sha256": self.profile_sha256})
         except Exception:

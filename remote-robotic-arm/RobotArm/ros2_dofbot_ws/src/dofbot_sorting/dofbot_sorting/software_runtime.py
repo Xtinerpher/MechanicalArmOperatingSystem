@@ -53,7 +53,7 @@ class SoftwareDevices:
             30,
             1,
         )
-        self.actuator = DryRunActuator((90,) * 5)
+        self.actuator = DryRunActuator((90,) * 5, self.motion_config.gripper_open_deg)
         self.executor = MotionExecutor(self, self.actuator, self.motion_config)
 
     def capture(self):

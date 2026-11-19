@@ -55,7 +55,7 @@ class Transport:
             30,
             1,
         )
-        self.actuator = DryRunActuator((90,) * 5)
+        self.actuator = DryRunActuator((90,) * 5, config.gripper_open_deg)
         self.executor = MotionExecutor(self, self.actuator, config)
         self.commands, self.scans = [], []
         self.on_scan = lambda: None
@@ -164,7 +164,7 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(
             [c.action for c in self.transport.commands], ["observe", "sort"] * 4
         )
-        self.assertEqual(len(self.transport.actuator.commands), 52)
+        self.assertEqual(len(self.transport.actuator.commands), 44)
         with self.store.connection() as conn:
             self.assertEqual(
                 conn.execute(
@@ -272,6 +272,27 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(batch["state"], "needs_review")
         self.assertEqual([t["state"] for t in batch["targets"]].count("failed"), 1)
         self.assertEqual(len(self.transport.commands), 2)
+
+    def test_gripper_readback_failure_is_recorded_and_blocks_the_next_target(self):
+        self.start(("red", "green"))
+        actuator = self.transport.actuator
+        readback = actuator.read_joints
+        with patch.object(actuator, "read_joints",
+                          side_effect=lambda: (*readback()[:5], 20)):
+            self.coordinator.step()
+            self.coordinator.step()
+
+        batch = self.queries.batch(self.batch_id)
+        self.assertEqual(batch["state"], "needs_review")
+        self.assertEqual(len(self.transport.scans), 1)
+        self.assertEqual([c.action for c in self.transport.commands], ["observe", "sort"])
+        self.assertEqual(len(actuator.commands), 4)
+        with self.store.connection() as conn:
+            failure = conn.execute(
+                "SELECT phase, error_code, reason FROM motions WHERE state = 'failed'"
+            ).fetchone()
+        self.assertEqual(tuple(failure)[:2], ("gripping", "observation_pose_mismatch"))
+        self.assertIn("servo 6", failure["reason"])
 
     def test_stop_after_submission_waits_for_terminal_and_blocks_next_scan(self):
         self.start()

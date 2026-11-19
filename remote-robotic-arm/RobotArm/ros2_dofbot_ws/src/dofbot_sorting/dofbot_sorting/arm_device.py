@@ -21,10 +21,8 @@ class ArmLibActuator:
             arm = Arm_Lib.Arm_Device()
         self.arm = arm
         self.move_duration_ms = move_duration_ms
-        self._joints_deg = self.read_joints()
-        self._gripper_deg = float(self.arm.Arm_serial_servo_read(6))
-        if not math.isfinite(self._gripper_deg):
-            raise ValueError("gripper readback must be finite")
+        pose = self.read_joints()
+        self._joints_deg, self._gripper_deg = pose[:5], pose[5]
 
     def move_pose(self, joints_deg, gripper_deg, duration_ms):
         values = tuple(float(v) for v in joints_deg)
@@ -32,9 +30,10 @@ class ArmLibActuator:
                 or not math.isfinite(gripper_deg) or not 0 <= gripper_deg <= 180
                 or type(duration_ms) is not int or duration_ms <= 0):
             raise ValueError("invalid combined servo command")
-        self.arm.Arm_serial_servo_write6_array(list(values) + [gripper_deg], duration_ms)
+        target = [round(angle) for angle in (*values, gripper_deg)]
+        self.arm.Arm_serial_servo_write6_array(target, duration_ms)
         time.sleep(duration_ms / 1000.0 + 0.2)
-        self._joints_deg, self._gripper_deg = values, gripper_deg
+        self._joints_deg, self._gripper_deg = tuple(target[:5]), target[5]
 
     def move_joints(self, joints_deg: Sequence[float]) -> None:
         values = tuple(float(value) for value in joints_deg)
@@ -61,22 +60,29 @@ class ArmLibActuator:
         time.sleep(self.move_duration_ms / 1000.0)
 
     def read_joints(self) -> tuple[float, ...]:
-        values = tuple(float(self.arm.Arm_serial_servo_read(index)) for index in range(1, 6))
-        if len(values) != 5 or not all(math.isfinite(value) for value in values):
-            raise ValueError("servo readback must contain five finite pose joints")
-        return values
+        values = []
+        for index in range(1, 7):
+            value = self.arm.Arm_serial_servo_read(index)
+            if value is None or not math.isfinite(value):
+                raise ValueError(f"servo {index} did not return a finite angle")
+            values.append(float(value))
+            # Preserve the prototype's spacing between serial readbacks.
+            time.sleep(0.12)
+        return tuple(values)
 
 
 class DryRunActuator:
     """Records targets and echoes them; no physical simulation or real readback."""
 
-    def __init__(self, initial_joints):
+    def __init__(self, initial_joints, initial_gripper):
         self.joints = tuple(initial_joints)
+        self.gripper = initial_gripper
         self.commands = []
 
     def move_pose(self, joints_deg, gripper_deg, duration_ms):
         self.commands.append((tuple(joints_deg), gripper_deg, duration_ms))
         self.joints = tuple(joints_deg)
+        self.gripper = gripper_deg
 
     def read_joints(self):
-        return self.joints
+        return (*self.joints, self.gripper)
