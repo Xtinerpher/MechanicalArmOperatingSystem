@@ -27,12 +27,10 @@ defineEmits<{ stop: []; review: []; prepare: []; record: [] }>();
           busy ? "正在提交…" : "停止批次"
         }}
       </button>
-      <p class="caption">停止选择新目标，等待当前动作结束。</p></template
-    >
+    </template>
     <template v-else-if="batch.state === 'stopping'"
       ><button class="button control-main" disabled>正在停止…</button>
-      <p class="caption">等待当前动作结束并确认状态。</p></template
-    >
+    </template>
     <template v-else-if="batch.state === 'needs_review'"
       ><p class="error">{{ batch.reason || "设备或执行结果尚未确认。" }}</p>
       <button
@@ -51,8 +49,7 @@ defineEmits<{ stop: []; review: []; prepare: []; record: [] }>();
       >
         <Plus :size="16" aria-hidden="true" />新建批次
       </button>
-      <p class="caption">保留本批结果，新批次须重新检查就绪状态。</p></template
-    >
+    </template>
     <p v-if="!canControl" class="control-reason">{{ controlReason }}</p>
   </section>
 </template>

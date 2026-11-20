@@ -109,17 +109,12 @@ td,
 .app {
   min-height: 100dvh;
 }
-.caption,
-.page-description {
+.caption {
   color: var(--muted);
   font-size: 15px;
 }
 .caption {
   margin: 8px 0;
-}
-.page-description {
-  margin: 8px 0 0;
-  font-size: 16px;
 }
 .error {
   color: var(--red);
@@ -274,12 +269,6 @@ td,
 .recent .status-badge {
   font-size: 14px;
   padding: 2px 6px;
-}
-.sidebar-note {
-  margin-top: auto;
-  color: var(--muted);
-  font-size: 14px;
-  padding: 24px 10px 0;
 }
 .main-column,
 .main,
@@ -860,11 +849,6 @@ td,
   font-size: 18px;
   margin: 0;
 }
-.waiting-image p {
-  font-size: 15px;
-  color: var(--muted);
-  margin: 0;
-}
 .image-stage.stale {
   filter: saturate(0.65);
 }
@@ -1072,7 +1056,7 @@ td,
 }
 .scan-entry {
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 16px;
   align-items: center;
   padding: 4px 0;
@@ -1138,22 +1122,12 @@ td,
   font-weight: 600;
 }
 .device-inspection {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 32px;
+  display: block;
+  max-width: 960px;
   padding: 24px;
   background: white;
   border: 1px solid var(--line);
   border-radius: 8px;
-}
-.inspection-note {
-  border-left: 1px solid var(--line);
-  padding: 12px 24px;
-  color: var(--muted);
-}
-.inspection-note h2 {
-  color: var(--text);
-  font-size: 20px;
 }
 .source-context {
   font-size: 15px;
@@ -1543,10 +1517,6 @@ select {
   }
   .records-layout > * {
     width: 100%;
-  }
-  .inspection-note {
-    padding: 0;
-    border: 0;
   }
   .device-drawer {
     top: 160px;

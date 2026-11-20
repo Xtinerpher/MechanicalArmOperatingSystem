@@ -12,11 +12,21 @@ const labels = [
 <template>
   <table class="count-table" :class="{ compact }">
     <caption class="sr-only">
-      目标最终结果数量，单位：件
+      目标最终结果数量，单位：件。动作完成表示执行序列结束，实际投放结果须现场核验。
     </caption>
     <thead>
       <tr>
-        <th v-for="[, label] in labels" :key="label">{{ label }}</th>
+        <th
+          v-for="[key, label] in labels"
+          :key="key"
+          :title="
+            key === 'completed'
+              ? '执行序列结束，实际投放结果须现场核验'
+              : undefined
+          "
+        >
+          {{ label }}
+        </th>
       </tr>
     </thead>
     <tbody>

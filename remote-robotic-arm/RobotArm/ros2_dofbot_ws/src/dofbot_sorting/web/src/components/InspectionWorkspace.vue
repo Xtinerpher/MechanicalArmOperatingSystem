@@ -29,9 +29,6 @@ defineEmits<{
     <div class="page-head">
       <div>
         <h1>设备与视觉检查</h1>
-        <p class="page-description">
-          只读检查状态与扫描证据，不触发拍摄或动作。
-        </p>
       </div>
       <button class="button" @click="$emit('current')">返回当前作业</button>
     </div>
@@ -47,22 +44,12 @@ defineEmits<{
     </div>
     <template v-if="tab === 'devices'"
       ><div class="device-inspection">
-        <DeviceReadiness :readiness="readiness" :connected="connected" />
-        <section class="inspection-note">
-          <h2>当前设备状态</h2>
-          <p>就绪状态来自协调服务。浏览器连接正常不代表设备全部就绪。</p>
-          <p class="caption">
-            视觉独占相机；本工作区的查看、切换和放大均不会请求新扫描。
-          </p>
-        </section>
-      </div></template
-    >
+        <DeviceReadiness :readiness="readiness" :connected="connected" /></div
+    ></template>
     <template v-else
       ><p class="source-context">
         {{ historical ? "历史批次" : "当前批次" }}
-        <code>{{ batch?.batch_id || "尚无批次" }}</code><span v-if="historical">
-          · 固定记录，不代表当前设备状态</span
-        >
+        <code>{{ batch?.batch_id || "尚无批次" }}</code>
       </p>
       <p v-if="loading" role="status">正在查询扫描证据…</p>
       <p v-else-if="error" class="error" role="alert">{{ error }}</p>

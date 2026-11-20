@@ -109,16 +109,15 @@ function follow(event: MouseEvent, view: Workspace) {
         >
           <span class="recent-id" :title="batch.batch_id">{{
             batch.batch_id
-          }}</span
-          ><StatusBadge :state="batch.state" :anomaly="hasAnomaly(batch)" />
+          }}</span><StatusBadge
+            :state="batch.state"
+            :anomaly="hasAnomaly(batch)"
+          />
         </button>
         <p v-if="!recent.length" class="caption">
           {{ loading ? "正在查询…" : "尚无可用记录" }}
         </p>
       </div>
-      <p class="sidebar-note">
-        动作完成表示执行序列结束，实际投放结果须现场核验。
-      </p>
     </aside>
     <div class="main-column">
       <slot name="status" />

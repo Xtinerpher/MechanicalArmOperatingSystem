@@ -5,12 +5,10 @@ import EventTimeline from "./EventTimeline.vue";
 defineProps<{ id: string; phase: Phase; batch: Batch; stale: boolean }>();
 defineEmits<{ close: []; inspectVision: [] }>();
 const descriptions: Record<Phase, string> = {
-  observing: "查看返回观察姿态及相关批次事件。",
-  recognizing: "查看扫描图像、检测候选与识别事件。",
-  locating:
-    "查看定位相关事件和不可处理原因；像素坐标不代表已验证的毫米定位结果。",
-  executing:
-    "查看动作执行事件；动作完成仅表示控制序列结束，实际投放结果须现场核验。",
+  observing: "观察姿态记录",
+  recognizing: "扫描图像与检测候选",
+  locating: "定位结果与拒绝原因",
+  executing: "动作执行记录",
 };
 </script>
 <template>
@@ -21,6 +19,7 @@ const descriptions: Record<Phase, string> = {
   >
     <div class="section-heading">
       <h2>{{ PHASE_LABELS[phase] }}阶段详情</h2>
+      <span class="caption">仅查看</span>
       <button
         class="icon-button"
         aria-label="关闭阶段详情"
@@ -33,11 +32,11 @@ const descriptions: Record<Phase, string> = {
     <p class="caption">
       {{
         stale
-          ? "当前实际阶段待确认，以下为已取得的记录。"
+          ? "当前阶段待确认"
           : batch.phase
-            ? `当前实际阶段：${PHASE_LABELS[batch.phase]}。`
-            : "当前没有可确认的执行阶段。"
-      }}选择阶段仅查看说明与记录，不改变分拣流程。
+            ? `当前阶段：${PHASE_LABELS[batch.phase]}`
+            : "当前无执行阶段"
+      }}
     </p>
     <button
       v-if="phase === 'recognizing'"

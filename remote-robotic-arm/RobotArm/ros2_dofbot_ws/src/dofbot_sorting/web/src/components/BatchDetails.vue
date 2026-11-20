@@ -38,7 +38,7 @@ watch(
   <aside class="batch-details" aria-label="批次详情" tabindex="-1">
     <div class="detail-heading">
       <div>
-        <span class="caption">批次详情 · 只读记录</span>
+        <span class="caption">批次详情</span>
         <h2 class="mono">{{ id }}</h2>
       </div>
       <button

@@ -252,7 +252,12 @@ try {
     .click();
   check(
     "F20 候选只读属性",
-    await page.getByText("仅查看识别证据，不选择执行目标。").isVisible(),
+    (await page.locator(".candidate-detail strong").innerText()).includes(
+      "d3",
+    ) &&
+      (await page
+        .locator(".candidate-selected button")
+        .getAttribute("aria-pressed")) === "true",
   );
   for (const scenario of [
     "ready",

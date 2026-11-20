@@ -52,7 +52,7 @@ function title(event: Batch["events"][number]) {
     <p v-if="!events.length" class="empty-inline">
       {{
         phase
-          ? "暂无该阶段的事件记录，不代表该阶段未执行或已完成。"
+          ? "暂无该阶段记录。"
           : targetId
             ? "此目标尚无关联事件。"
             : "暂无事件。"

@@ -75,13 +75,6 @@ watch(
     <div class="page-head">
       <div>
         <h1>分拣作业</h1>
-        <p class="page-description">
-          {{
-            preparing
-              ? "确认预期目标与设备状态，开始本次分拣。"
-              : "观察当前批次，跟踪目标与执行反馈。"
-          }}
-        </p>
       </div>
       <StatusBadge v-if="batch && !preparing" :state="batch.state" />
     </div>
@@ -119,7 +112,7 @@ watch(
         <ImageViewer
           :key="preparing ? 'preparation' : batch?.batch_id"
           :scan="preparing ? null : batch?.latest_scan || null"
-          :phase="preparing ? '启动后等待本批首次扫描' : phase"
+          :phase="preparing ? '等待本批扫描' : phase"
           :stale="!connected"
           :panel="panel"
           :demo="demo"
@@ -134,8 +127,7 @@ watch(
           <DetectionCandidates :scan="batch.latest_scan" />
         </details>
         <div v-if="batch && !preparing" class="scan-entry">
-          <span class="caption">候选只用于查看识别证据</span
-          ><button class="inline-link" @click="$emit('inspect')">
+          <button class="inline-link" @click="$emit('inspect')">
             进入视觉检查
           </button>
         </div>

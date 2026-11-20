@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { colorInfo, type Scan, type ImageKind } from "../domain";
+import { colorInfo, type Scan } from "../domain";
 
 const props = defineProps<{ scan: Scan | null }>();
 
@@ -30,7 +30,7 @@ watch(
         {{ scan.status }} · {{ scan.reason || "本次扫描不可用。" }}
       </p>
       <p v-else-if="!scan.detections.length" class="empty-inline">
-        本帧未检出候选，不表示批次已完成。
+        本帧未检出候选。
       </p>
       <div v-if="scan.detections.length" class="table-scroll">
         <table class="detection-table">
@@ -75,7 +75,6 @@ watch(
       <div v-if="selected" class="candidate-detail">
         <strong>候选 {{ selected.detection_id }}</strong>
         <p>校正图像半开框 [{{ selected.bbox_px.join(", ") }}] px</p>
-        <p class="caption">仅查看识别证据，不选择执行目标。</p>
       </div>
       <dl class="version-list">
         <dt>扫描状态</dt>

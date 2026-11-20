@@ -89,7 +89,6 @@ onBeforeUnmount(() => {
         <span class="caption">{{ result?.total ?? "—" }} 个批次</span>
       </div>
     </div>
-    <p class="caption">按批次开始日期筛选 · Asia/Shanghai</p>
     <form class="filters" @submit.prevent="load">
       <label class="search"
         >批次编号<span class="search-field"
@@ -101,14 +100,14 @@ onBeforeUnmount(() => {
             type="search"
             placeholder="查找批次编号"
             aria-label="批次编号" /></span></label
-      ><label
-        >从<input
+      ><label title="按批次开始日期筛选（上海时间）"
+        >开始日期<input
           :value="query.from"
           @input="change({ from: ($event.target as HTMLInputElement).value })"
           type="date"
           aria-label="开始日期" /></label
-      ><label
-        >至<input
+      ><label title="按批次开始日期筛选（上海时间）"
+        >结束日期<input
           :value="query.to"
           @input="change({ to: ($event.target as HTMLInputElement).value })"
           type="date"

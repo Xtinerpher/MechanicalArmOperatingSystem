@@ -15,7 +15,6 @@ const image = computed(() => props.scan?.[props.kind]);
     <template v-if="!scan"
       ><div class="waiting-image">
         <h3>尚无扫描画面</h3>
-        <p>当前尚未取得可查看的扫描图像。</p>
       </div></template
     >
     <template v-else-if="demo"
