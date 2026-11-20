@@ -1,0 +1,100 @@
+{
+  "$schema": "https://design-tokens.github.io/community-group/format/",
+  "meta": {
+    "status": "project proposal",
+    "source": "DESIGN_SYSTEM.md",
+    "unit": "px"
+  },
+  "color": {
+    "background": {
+      "$type": "color",
+      "$value": "#F5F7F9"
+    },
+    "surface": {
+      "$type": "color",
+      "$value": "#FFFFFF"
+    },
+    "text": {
+      "$type": "color",
+      "$value": "#17212B"
+    },
+    "muted": {
+      "$type": "color",
+      "$value": "#526170"
+    },
+    "border": {
+      "$type": "color",
+      "$value": "#C9D1D8"
+    },
+    "info": {
+      "$type": "color",
+      "$value": "#1769AA"
+    },
+    "success": {
+      "$type": "color",
+      "$value": "#247A48"
+    },
+    "warning": {
+      "$type": "color",
+      "$value": "#9A6200"
+    },
+    "danger": {
+      "$type": "color",
+      "$value": "#B4232E"
+    },
+    "unknown": {
+      "$type": "color",
+      "$value": "#667480"
+    }
+  },
+  "space": {
+    "1": {
+      "$type": "dimension",
+      "$value": "4px"
+    },
+    "2": {
+      "$type": "dimension",
+      "$value": "8px"
+    },
+    "3": {
+      "$type": "dimension",
+      "$value": "12px"
+    },
+    "4": {
+      "$type": "dimension",
+      "$value": "16px"
+    },
+    "6": {
+      "$type": "dimension",
+      "$value": "24px"
+    }
+  },
+  "fontSize": {
+    "small": {
+      "$type": "dimension",
+      "$value": "14px"
+    },
+    "body": {
+      "$type": "dimension",
+      "$value": "16px"
+    },
+    "large": {
+      "$type": "dimension",
+      "$value": "18px"
+    },
+    "heading": {
+      "$type": "dimension",
+      "$value": "18px"
+    }
+  },
+  "radius": {
+    "panel": {
+      "$type": "dimension",
+      "$value": "8px"
+    },
+    "control": {
+      "$type": "dimension",
+      "$value": "6px"
+    }
+  }
+}

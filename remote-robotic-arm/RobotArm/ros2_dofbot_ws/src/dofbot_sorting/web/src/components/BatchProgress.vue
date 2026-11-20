@@ -2,7 +2,13 @@
 import { computed } from "vue";
 import { countResults, PHASE_LABELS, type Batch, type Phase } from "../domain";
 
-const props = defineProps<{ batch: Batch; stale: boolean }>();
+const props = defineProps<{
+  batch: Batch;
+  stale: boolean;
+  selectedPhase?: Phase | null;
+  inspectionId?: string;
+}>();
+defineEmits<{ inspect: [phase: Phase] }>();
 const counts = computed(() => countResults(props.batch.targets));
 // 未知结果仍待核对，不能通过关闭批次或经过时间推进进度。
 const ended = computed(
@@ -49,19 +55,31 @@ const description = computed(
         :style="{ transform: `translateX(${phaseIndex * 100}%)` }"
         aria-hidden="true"
       ></div>
-      <ol aria-label="当前流程阶段">
+      <ol aria-label="流程阶段，点击查看说明与记录">
         <li
           v-for="(phase, index) in phases"
           :key="phase"
           :aria-current="index === phaseIndex ? 'step' : undefined"
           :class="{ current: index === phaseIndex }"
         >
-          <span
-            class="phase-indicator"
-            :class="{ waiting: index === phaseIndex && animating }"
-            aria-hidden="true"
-          ></span>
-          {{ PHASE_LABELS[phase] }}
+          <button
+            type="button"
+            class="phase-step-button"
+            :id="inspectionId ? `${inspectionId}-${phase}` : undefined"
+            :data-phase="phase"
+            :aria-pressed="selectedPhase === phase"
+            :aria-expanded="selectedPhase === phase"
+            :aria-controls="inspectionId"
+            :aria-label="`${PHASE_LABELS[phase]}：查看阶段说明与记录`"
+            @click="$emit('inspect', phase)"
+          >
+            <span
+              class="phase-indicator"
+              :class="{ waiting: index === phaseIndex && animating }"
+              aria-hidden="true"
+            ></span>
+            {{ PHASE_LABELS[phase] }}
+          </button>
         </li>
       </ol>
     </div>

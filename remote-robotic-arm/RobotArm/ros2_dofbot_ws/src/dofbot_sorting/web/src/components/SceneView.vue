@@ -14,8 +14,8 @@ const image = computed(() => props.scan?.[props.kind]);
   <div class="image-stage" :class="{ stale }">
     <template v-if="!scan"
       ><div class="waiting-image">
-        <h3>等待首次识别画面</h3>
-        <p>批次已启动，等待观察姿态确认。</p>
+        <h3>尚无扫描画面</h3>
+        <p>当前尚未取得可查看的扫描图像。</p>
       </div></template
     >
     <template v-else-if="demo"
@@ -71,6 +71,6 @@ const image = computed(() => props.scan?.[props.kind]);
       :height="image.height"
       :alt="`${kind === 'annotated' ? '标注图' : '原图'}，扫描 ${scan.scan_id}`"
     />
-    <div v-if="stale" class="stale-mark">此前画面</div>
+    <div v-if="stale && scan" class="stale-mark">此前画面</div>
   </div>
 </template>

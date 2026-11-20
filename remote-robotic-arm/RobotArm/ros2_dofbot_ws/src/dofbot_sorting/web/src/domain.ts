@@ -228,14 +228,23 @@ export function filterHistory(
   };
 }
 export function localDate(value: string) {
-  const date = new Date(value);
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  const parts = new Intl.DateTimeFormat("en", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date(value));
+  const part = (type: string) => parts.find((p) => p.type === type)?.value;
+  return `${part("year")}-${part("month")}-${part("day")}`;
 }
 export function formatTime(value?: string | null, full = false) {
   if (!value) return "尚无记录";
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return "时间不可用";
-  const time = date.toLocaleTimeString("zh-CN", { hour12: false });
+  const time = date.toLocaleTimeString("zh-CN", {
+    hour12: false,
+    timeZone: "Asia/Shanghai",
+  });
   return full ? `${localDate(value)} ${time}` : time;
 }
 export function controlPayload(
@@ -252,7 +261,9 @@ export function controlPayload(
   if (action === "close_review" && !note.trim())
     throw new Error("处理说明不能为空。");
   return {
-    request_id: Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2,"0")).join(""),
+    request_id: Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
+      n.toString(16).padStart(2, "0"),
+    ).join(""),
     action,
     expected_colors: action === "start" ? [...colors] : [],
     batch_id: action === "start" ? "" : batchId,
