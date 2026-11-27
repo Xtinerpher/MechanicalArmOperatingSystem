@@ -106,12 +106,16 @@ export class HttpGateway implements ConsoleGateway {
       query?: Record<string, string>;
       mutation?: boolean;
       allowRefusal?: boolean;
+      signal?: AbortSignal;
     } = {},
   ): Promise<T> {
     const url = new URL(sameOriginUrl(path, this.origin));
     for (const [key, value] of Object.entries(options.query || {}))
       if (value) url.searchParams.set(key, value);
     const controller = new AbortController();
+    const abort = () => controller.abort();
+    if (options.signal?.aborted) abort();
+    else options.signal?.addEventListener("abort", abort, { once: true });
     const timer = setTimeout(
       () => controller.abort(),
       this.config.requestTimeoutMs,
@@ -161,7 +165,30 @@ export class HttpGateway implements ConsoleGateway {
       );
     } finally {
       clearTimeout(timer);
+      options.signal?.removeEventListener("abort", abort);
     }
+  }
+
+  async cameraPreview(signal: AbortSignal) {
+    const response = await this.fetcher(sameOriginUrl("/api/v1/camera/preview", this.origin), {
+      credentials: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(this.config.requestTimeoutMs)]),
+      headers: this.token ? { Authorization: `Bearer ${this.token}` } : undefined,
+    });
+    const updatedAt = response.headers.get("X-Frame-Updated-At");
+    if (!response.ok || response.headers.get("content-type") !== "image/jpeg" ||
+        !updatedAt || !Number.isFinite(Date.parse(updatedAt)))
+      throw new GatewayError("实时相机不可用。");
+    return { image: await response.blob(), updatedAt };
+  }
+
+  async motionDisplay(batchId: string, signal: AbortSignal) {
+    return this.request("/api/v1/workbench/motion", (data) => data, {
+      query: { batch_id: batchId },
+      signal,
+    });
   }
 
   private async bootstrap(): Promise<string> {

@@ -1,39 +1,84 @@
 """ROS Scan server. Caller confirms pose; this process never accesses motors."""
 
 import argparse
+from contextlib import nullcontext
 from dataclasses import asdict
 import json
 import time
 
 import rclpy
-from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.utilities import remove_ros_args
 
 from dofbot_info.msg import Detection
 from dofbot_info.srv import Scan
 
+from .camera_stream import CameraStream, VerifiedCapture
 from .images import FileImageStore
+from .scan_safety import ScanProfile
 from .vision import VisionScanner
 from .vision_config import VisionConfig
 from .vision_devices import OmModel, OpenCVCamera
 
 
 class VisionNode(Node):
-    def __init__(self, scanner: VisionScanner, *, context=None, namespace="sorting"):
+    def __init__(self, scanner: VisionScanner, *, context=None, namespace="sorting", stream=None):
         super().__init__("sorting_vision", context=context, namespace=namespace)
         self.scanner = scanner
         # The default mutually exclusive group serializes capture/inference.
         self.scan_service = self.create_service(Scan, "scan", self._scan)
         from std_srvs.srv import Trigger
         self.ready_service = self.create_service(Trigger, "vision_ready", self._ready)
+
         self._last_check = None
+        self._stream = stream
+        self._preview_frame = None
+        if stream is not None:
+            from rclpy.qos import qos_profile_sensor_data, QoSProfile
+            from sensor_msgs.msg import CompressedImage
+
+            self._preview_type = CompressedImage
+            self._preview_publisher = self.create_publisher(
+                CompressedImage, "camera_preview",
+                QoSProfile(depth=1, reliability=qos_profile_sensor_data.reliability))
+            self._preview_timer = self.create_timer(
+                0.2, self._preview, callback_group=MutuallyExclusiveCallbackGroup())
+
+    def _preview(self):
+        import cv2
+
+        try:
+            frame = self._stream.fresh()
+            identity = (frame.stream_id, frame.sequence)
+            if identity == self._preview_frame:
+                return
+            image = self._stream.image(frame)
+            height, width = image.shape[:2]
+            if width > 640:
+                image = cv2.resize(image, (640, max(1, round(height * 640 / width))),
+                                   interpolation=cv2.INTER_AREA)
+            encoded, jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            if encoded:
+                message = self._preview_type(format="jpeg", data=jpeg.tobytes())
+                message.header.stamp.sec, message.header.stamp.nanosec = divmod(
+                    frame.received_utc_ns, 1_000_000_000)
+                self._preview_publisher.publish(message)
+                self._preview_frame = identity
+        except (ValueError, cv2.error):
+            return
 
     def _ready(self, request, response):
         from .preprocess import validate_image, rectify_image, prepare_image
         from .vision import parse_candidates
         from .backend_contracts import utc_now
         try:
+            capture = self.scanner.verified_capture
+            if self._stream is not None:
+                if not isinstance(capture, VerifiedCapture):
+                    raise ValueError("camera is in read-only preview mode")
+                self._stream.fresh().exposure(capture.profile)
             if self._last_check is None or time.monotonic() - self._last_check[0] > 2:
                 config = self.scanner.config
                 image = self.scanner.camera()
@@ -44,7 +89,8 @@ class VisionNode(Node):
                 self._last_check = (time.monotonic(), utc_now())
             response.success = True
             response.message = json.dumps({"checked_at": self._last_check[1],
-                "config_sha256": self.scanner.config.sha256, "model_version": self.scanner.model_version})
+                "config_sha256": self.scanner.config.sha256, "model_version": self.scanner.model_version,
+                "capture_sha256": capture.profile.digest if isinstance(capture, VerifiedCapture) else ""})
         except Exception:
             self._last_check = None
             response.success = False
@@ -66,28 +112,59 @@ class VisionNode(Node):
 def main(args=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True)
-    parser.add_argument("--model", required=True)
+    parser.add_argument("--model", help="required for formal inference")
     parser.add_argument("--image-root", required=True)
     parser.add_argument("--camera", type=int, default=0)
     parser.add_argument("--device-id", type=int, default=0)
+    parser.add_argument("--capture-profile", help="measured exposure and observation hold profile")
+    parser.add_argument("--v4l2-helper", help="path to the compiled V4L2 reader")
+    parser.add_argument("--preview-only", action="store_true", help="display only, no official scans")
+    parser.add_argument("--preview-format", choices=("mjpg", "yuyv"), default="mjpg")
     options = parser.parse_args(remove_ros_args(args=args)[1:])
     try:
         config = VisionConfig.load(options.config)
-        if config.data["kind"] != "measured" or config.data.get("verified") is not True:
+        if not options.preview_only and (
+                config.data["kind"] != "measured" or config.data.get("verified") is not True):
             raise ValueError("camera scans require measured site calibration; synthetic config is offline only")
-        model = OmModel(options.model, config.model_size, options.device_id)
-    except (ValueError, OSError) as error:
+        if not options.preview_only and not options.model:
+            raise ValueError("--model is required for formal inference")
+        profile = ScanProfile.load(options.capture_profile) if options.capture_profile else None
+        if bool(profile or options.preview_only) != bool(options.v4l2_helper) or (profile and options.preview_only):
+            raise ValueError("--v4l2-helper requires either --capture-profile or --preview-only")
+        if profile is not None and config.sha256 != profile.vision_sha256:
+            raise ValueError("capture profile does not match current vision calibration")
+        if options.v4l2_helper:
+            from pathlib import Path
+            helper = Path(options.v4l2_helper).resolve(strict=True)
+        model = None if options.preview_only else OmModel(options.model, config.model_size, options.device_id)
+    except (KeyError, TypeError, ValueError, OSError) as error:
         parser.error(str(error))
     node = None
     executor = None
-    with model:
+    stream = hold_client = None
+    with model if model is not None else nullcontext():
         try:
             rclpy.init(args=args)
-            scanner = VisionScanner(OpenCVCamera(options.camera, config.raw_size), model,
-                                    FileImageStore(options.image_root), config=config,
-                                    model_version=model.model_version)
-            node = VisionNode(scanner)
-            executor = SingleThreadedExecutor(context=node.context)
+            capture = None
+            camera = OpenCVCamera(options.camera, config.raw_size)
+            if options.v4l2_helper:
+                device = profile.device if profile else f"/dev/video{options.camera}"
+                pixel_format = profile.pixel_format if profile else options.preview_format
+                stream = CameraStream(helper, device, pixel_format, config.raw_size)
+                stream.start()
+                camera = stream.latest_image
+            if profile is not None:
+                from .ros_client import SortingClient
+                hold_client = SortingClient()
+                capture = VerifiedCapture(stream, hold_client, config, profile)
+            elif options.preview_only:
+                def capture(*_):
+                    raise ValueError("camera is running in read-only preview mode")
+            scanner = VisionScanner(camera, model, FileImageStore(options.image_root),
+                                    config=config, model_version=model.model_version if model else "preview-only",
+                                    verified_capture=capture)
+            node = VisionNode(scanner, stream=stream)
+            executor = MultiThreadedExecutor(num_threads=2, context=node.context)
             executor.add_node(node)
             executor.spin()
         except (KeyboardInterrupt, ExternalShutdownException):
@@ -97,6 +174,10 @@ def main(args=None):
                 executor.shutdown(timeout_sec=5)
             if node is not None:
                 node.destroy_node()
+            if stream is not None:
+                stream.close()
+            if hold_client is not None:
+                hold_client.close()
             rclpy.try_shutdown()
 
 

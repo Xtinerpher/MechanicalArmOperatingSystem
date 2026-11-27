@@ -1,30 +1,22 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { Maximize2, PanelRightClose, PanelRightOpen } from "@lucide/vue";
+import { Maximize2 } from "@lucide/vue";
 import { formatTime, type ImageKind, type Scan } from "../domain";
 import { sameOriginUrl } from "../api/http";
 import SceneView from "./SceneView.vue";
 
-const props = withDefaults(
-  defineProps<{
-    scan: Scan | null;
-    phase: string;
-    stale: boolean;
-    panel: boolean;
-    demo: boolean;
-    expanded?: boolean;
-    initialKind?: ImageKind;
-    showPanelToggle?: boolean;
-    historical?: boolean;
-  }>(),
-  { showPanelToggle: true },
-);
+const props = defineProps<{
+  scan: Scan | null;
+  phase: string;
+  stale: boolean;
+  demo: boolean;
+  expanded?: boolean;
+  initialKind?: ImageKind;
+}>();
 const emit = defineEmits<{
-  togglePanel: [];
   zoom: [scan: Scan, kind: ImageKind];
 }>();
-const kind = ref<ImageKind>(props.initialKind || "annotated"),
-  view = ref<"image" | "arm">("image");
+const kind = ref<ImageKind>(props.initialKind || "annotated");
 const imageError = ref(""),
   imagePending = ref(false),
   verifiedScan = ref<Scan | null>(null);
@@ -128,40 +120,8 @@ function zoom() {
   <section
     class="visual"
     :class="{ 'visual-expanded': expanded }"
-    aria-label="主展示区"
+    aria-label="扫描图像"
   >
-    <div v-if="!expanded && !historical" class="visual-heading">
-      <div class="view-tabs" aria-label="主展示内容">
-        <button
-          type="button"
-          :aria-pressed="view === 'image'"
-          @click="view = 'image'"
-        >
-          识别画面
-        </button>
-        <button
-          type="button"
-          :aria-pressed="view === 'arm'"
-          @click="view = 'arm'"
-        >
-          机械臂三维
-        </button>
-      </div>
-      <button
-        v-if="showPanelToggle !== false"
-        class="icon-button"
-        type="button"
-        :aria-label="panel ? '收起辅助信息' : '展开辅助信息'"
-        :aria-expanded="panel"
-        @click="emit('togglePanel')"
-      >
-        <PanelRightClose v-if="panel" :size="17" /><PanelRightOpen
-          v-else
-          :size="17"
-        />
-      </button>
-    </div>
-    <template v-if="view === 'image'">
       <div class="image-tools">
         <div class="segment" aria-label="图像类型">
           <button
@@ -231,7 +191,5 @@ function zoom() {
           </details>
         </div>
       </div>
-    </template>
-    <div v-else class="arm-stage"><h3>暂无关节数据</h3></div>
   </section>
 </template>

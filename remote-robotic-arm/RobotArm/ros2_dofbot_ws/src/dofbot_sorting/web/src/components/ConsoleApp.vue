@@ -299,6 +299,7 @@ async function changeRole() {
       <SortingWorkspace
         v-if="view === 'run'"
         v-model:colors="selected"
+        :gateway="gateway"
         :batch="active"
         :readiness="snapshot?.readiness || null"
         :preparing="preparing"
@@ -414,7 +415,6 @@ async function changeRole() {
         :initial-kind="imageKind"
         phase=""
         :stale="false"
-        :panel="false"
         :demo="demo"
         expanded
     /></ConsoleDialog>

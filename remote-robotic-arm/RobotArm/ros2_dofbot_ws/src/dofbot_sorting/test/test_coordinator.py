@@ -55,7 +55,7 @@ class Transport:
             30,
             1,
         )
-        self.actuator = DryRunActuator((90,) * 5)
+        self.actuator = DryRunActuator((90,) * 5, config.gripper_open_deg)
         self.executor = MotionExecutor(self, self.actuator, config)
         self.commands, self.scans = [], []
         self.on_scan = lambda: None
@@ -164,7 +164,7 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(
             [c.action for c in self.transport.commands], ["observe", "sort"] * 4
         )
-        self.assertEqual(len(self.transport.actuator.commands), 52)
+        self.assertEqual(len(self.transport.actuator.commands), 44)
         with self.store.connection() as conn:
             self.assertEqual(
                 conn.execute(
@@ -187,6 +187,29 @@ class CoordinatorTests(unittest.TestCase):
         self.assertTrue(all(c.action == "observe" for c in self.transport.commands))
         self.assertEqual(batch["targets"][0]["scan_id"], self.transport.scans[-1])
 
+    def test_missing_first_color_is_rechecked_after_requested_first_round(self):
+        self.transport.colors = ["red", "blue"]
+        self.start(("green", "red", "blue"))
+        self.coordinator.step()
+        batch = self.queries.batch(self.batch_id)
+        self.assertEqual(batch["expected_colors"], ["green", "red", "blue"])
+        self.assertEqual(batch["state"], "running")
+        self.assertEqual(len(self.transport.scans), 1)
+
+        self.coordinator.step()
+        self.coordinator.step()
+        self.assertEqual(len(self.transport.scans), 3)
+        self.assertEqual([cmd.bin_id for cmd in self.transport.commands if cmd.action == "sort"],
+                         ["harmful", "recyclable"])
+
+        self.coordinator.step()
+        self.coordinator.step()
+        batch = self.queries.batch(self.batch_id)
+        green = next(target for target in batch["targets"] if target["color"] == "green")
+        self.assertEqual(batch["state"], "completed_with_skips")
+        self.assertEqual(green["state"], "skipped")
+        self.assertEqual(green["scan_id"], self.transport.scans[-1])
+
     def test_low_score_gets_one_recheck_without_motion_adoption(self):
         original = self.transport.scanner.inference
 
@@ -205,7 +228,7 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(len(self.transport.scans), 2)
         self.assertTrue(all(c.action == "observe" for c in self.transport.commands))
 
-    def test_same_color_ambiguity_gets_one_recheck(self):
+    def test_same_color_ambiguity_requires_review(self):
         original = self.transport.scanner.inference
 
         def ambiguous(tensor):
@@ -219,9 +242,9 @@ class CoordinatorTests(unittest.TestCase):
         for _ in range(3):
             self.coordinator.step()
         batch = self.queries.batch(self.batch_id)
-        self.assertEqual(batch["state"], "completed_with_skips")
-        self.assertIn("multiple", batch["targets"][0]["reason"])
-        self.assertEqual(len(self.transport.scans), 2)
+        self.assertEqual(batch["state"], "needs_review")
+        self.assertIn("multiple", batch["reason"])
+        self.assertEqual(len(self.transport.scans), 1)
 
     def test_outside_box_is_not_clipped_or_sent(self):
         original = self.transport.scanner.inference
@@ -272,6 +295,27 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(batch["state"], "needs_review")
         self.assertEqual([t["state"] for t in batch["targets"]].count("failed"), 1)
         self.assertEqual(len(self.transport.commands), 2)
+
+    def test_gripper_readback_failure_is_recorded_and_blocks_the_next_target(self):
+        self.start(("red", "green"))
+        actuator = self.transport.actuator
+        readback = actuator.read_joints
+        with patch.object(actuator, "read_joints",
+                          side_effect=lambda: (*readback()[:5], 20)):
+            self.coordinator.step()
+            self.coordinator.step()
+
+        batch = self.queries.batch(self.batch_id)
+        self.assertEqual(batch["state"], "needs_review")
+        self.assertEqual(len(self.transport.scans), 1)
+        self.assertEqual([c.action for c in self.transport.commands], ["observe", "sort"])
+        self.assertEqual(len(actuator.commands), 4)
+        with self.store.connection() as conn:
+            failure = conn.execute(
+                "SELECT phase, error_code, reason FROM motions WHERE state = 'failed'"
+            ).fetchone()
+        self.assertEqual(tuple(failure)[:2], ("gripping", "observation_pose_mismatch"))
+        self.assertIn("servo 6", failure["reason"])
 
     def test_stop_after_submission_waits_for_terminal_and_blocks_next_scan(self):
         self.start()

@@ -19,6 +19,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/DeviceReadiness.msg"
   "srv/Kinemarics.srv"
   "srv/Scan.srv"
+  "srv/ScanHold.srv"
   "srv/BatchControl.srv"
   "srv/BatchStatus.srv"
   "srv/SessionHeartbeat.srv"

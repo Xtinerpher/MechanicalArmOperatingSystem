@@ -87,8 +87,10 @@ ros2 run dofbot_sorting sorting_backend --help
 | `POST /control-requests/{request_id}/resolve` | 原样提交待收敛请求内容，收敛未知请求，不重新执行已受理请求 |
 | `POST /heartbeat` | 转发真实浏览器心跳 |
 | `GET /images/{scan_id}/{original或annotated}` | 校验后返回 PNG |
+| `GET /camera/preview` | 返回最近 JPEG 和 `X-Frame-Updated-At`，无新帧时为 503 |
+| `GET /workbench/motion?batch_id=...` | 返回批次最近抓放目标、相符的执行计划和回读，没有目标时返回空值 |
 
-角色相关接口携带 `Authorization: Bearer <page_token>`。
+角色相关接口、实时预览和三维数据查询携带 `Authorization: Bearer <page_token>`。
 所有 POST 还要求 `Origin` 与配置完全匹配，正文 `session_id` 必须属于签名凭据。
 历史和已归档图像可只读查询；这不是账户登录系统，网络访问范围由部署入口控制。
 凭据保存在页面 `sessionStorage`，不放 URL、不写日志；复制标签页时前端应使用 Web Locks
@@ -108,7 +110,7 @@ ros2 run dofbot_sorting sorting_backend --help
 ```
 
 示例中的 session_id 必须替换为接口返回的真实身份，request_id 由浏览器生成且保留。标识满足
-`[A-Za-z0-9][A-Za-z0-9_.-]{0,127}`。启动颜色为四色中的 1–4 个，不能重复；
+`[A-Za-z0-9][A-Za-z0-9_.-]{0,127}`。启动颜色为四色中的 1–4 个，不能重复。数组顺序是首次抓放尝试顺序；
 `stop` 要求 `batch_id`；`close_review` 还要求非空、最多 500 字的 `review_note`。
 多余字段和不适用于当前操作的字段返回 422。
 
@@ -120,7 +122,7 @@ API、图像、静态资源不存在时不会返回 SPA HTML；只有 `/`、`/mo
 ### 请求超时与会话
 
 相同 `request_id` 和规范化内容返回第一次的持久化决定，批次后来停止也不会改变原决定。
-颜色顺序不影响内容；相同 ID 的不同内容返回 409 `request_conflict`，跨页面查询原请求返回 403。
+颜色及其顺序都参与请求核对。对于相同 ID，内容或顺序发生变化时返回 409 `request_conflict`。跨页面查询原请求返回 403。
 `start` 的决定、批次、全部预期目标和事件在同一事务中提交；停止、异常关闭也与决定原子提交。
 
 超时、断线、503/504 或 `resolution:not_found` 均不能证明请求没被执行。

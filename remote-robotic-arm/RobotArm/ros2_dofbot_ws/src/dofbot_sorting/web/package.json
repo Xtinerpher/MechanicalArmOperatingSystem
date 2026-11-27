@@ -17,11 +17,13 @@
   },
   "dependencies": {
     "@lucide/vue": "1.68.0",
+    "three": "0.183.2",
     "vue": "3.5.44"
   },
   "devDependencies": {
-    "@vitejs/plugin-vue": "6.0.10",
     "@types/node": "22.13.10",
+    "@types/three": "0.183.1",
+    "@vitejs/plugin-vue": "6.0.10",
     "typescript": "5.9.3",
     "vite": "8.3.5",
     "vitest": "5.1.0",

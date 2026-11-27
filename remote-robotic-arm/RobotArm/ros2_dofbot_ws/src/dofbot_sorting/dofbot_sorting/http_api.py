@@ -215,6 +215,26 @@ def create_app(queries, gateway, *, image_root, static_root=None, allowed_origin
         result = gateway.heartbeat(body.batch_id, body.session_id)
         return JSONResponse(result, status_code=200 if result["accepted"] else 409)
 
+    @app.get("/api/v1/camera/preview")
+    def camera_preview(request: Request):
+        page(request)
+        if not hasattr(gateway, "camera_preview"):
+            raise BackendError("camera_unavailable", "camera preview is unavailable", 503)
+        jpeg, updated = gateway.camera_preview()
+        return Response(jpeg, media_type="image/jpeg", headers={"X-Frame-Updated-At": updated})
+
+    @app.get("/api/v1/workbench/motion")
+    def workbench_motion(request: Request, batch_id: str):
+        page(request)
+        identifier(batch_id)
+        target = queries.display_target(batch_id)
+        if target is None:
+            return None
+        motion = gateway.current_motion_display() if hasattr(gateway, "current_motion_display") else None
+        if motion is None or motion["command_id"] != target["command_id"]:
+            return target
+        return {**motion, **target, "reason": target["reason"] or motion.get("reason", "")}
+
     @app.get("/api/v1/images/{scan_id}/{kind}")
     def image(scan_id: str, kind: Literal["original", "annotated"]):
         record = queries.image(scan_id, kind)

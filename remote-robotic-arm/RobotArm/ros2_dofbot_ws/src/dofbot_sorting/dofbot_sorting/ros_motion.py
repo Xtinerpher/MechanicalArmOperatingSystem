@@ -6,17 +6,19 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
 from dofbot_info.action import Motion
-from dofbot_info.srv import Kinemarics
+from dofbot_info.srv import Kinemarics, ScanHold
 import rclpy
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.node import Node
 from rclpy.task import Future
+from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 from .arm_device import ArmLibActuator, DryRunActuator
 from .contracts import PointMm, motion_command_from_goal
-from .motion import KinematicsSolution, MotionConfig, MotionExecutor
+from .motion import KinematicsSolution, MotionConfig, MotionExecutor, _MotionFailure, _MotionUnknown
+from .scan_safety import ObservationHold, ScanProfile
 
 
 class RosKinematicsClient:
@@ -76,6 +78,7 @@ class MotionActionNode(Node):
         namespace="sorting",
         profile_path=None,
         execution_mode="dry-run",
+        capture_profile=None,
     ):
         super().__init__("sorting_motion", context=context, namespace=namespace)
         self._motion_group = ReentrantCallbackGroup()
@@ -98,7 +101,7 @@ class MotionActionNode(Node):
             mode = self.execution_mode
             self.execution_mode = mode
             if mode == "dry-run":
-                actuator = DryRunActuator(config.observation_joints_deg)
+                actuator = DryRunActuator(config.observation_joints_deg, config.gripper_open_deg)
             elif mode == "real":
                 if profile_path is None:
                     raise ValueError("real mode requires verified current physical configuration")
@@ -106,7 +109,18 @@ class MotionActionNode(Node):
             else:
                 raise ValueError("execution_mode must be dry-run or real")
             self.get_logger().info("execution_mode=" + mode)
-        self.motion_executor = MotionExecutor(kinematics, actuator, config)
+        self.display_publisher = self.create_publisher(String, "motion_display", 10)
+        self.motion_executor = MotionExecutor(kinematics, actuator, config, telemetry=self.publish_display)
+        if capture_profile is not None and self.execution_mode == "real":
+            if capture_profile.motion_sha256 != self.profile_sha256 or not isinstance(actuator, ArmLibActuator):
+                raise ValueError("capture profile does not match the real motion configuration")
+            tolerance = min(1.0, config.observation_tolerance_deg)
+            if capture_profile.pose_margin_deg >= tolerance:
+                raise ValueError("capture pose margin must be smaller than observation tolerance")
+            self.motion_executor.scan_guard = ObservationHold(
+                capture_profile, self.motion_executor._checked_target(
+                    config.observation_joints_deg, config.gripper_open_deg), tolerance)
+        self.hold_service = self.create_service(ScanHold, "scan_hold", self.hold_scan)
         self._worker_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sorting-motion")
         self.motion_server = ActionServer(
             self,
@@ -127,21 +141,40 @@ class MotionActionNode(Node):
     def readiness(self, request, response):
         try:
             executor = self.motion_executor
-            with executor._lock:
-                if executor._stop_requested or executor._active_command_id is not None:
-                    raise ValueError("motion busy or review gate latched")
-            executor._check_current_joints(executor._read_joints())
+            executor.motion_readback()
             response.success = bool(self.profile_sha256)
-            response.message = json.dumps({"mode": self.execution_mode, "motion_sha256": self.profile_sha256})
+            guard = executor.scan_guard
+            response.message = json.dumps({"mode": self.execution_mode, "motion_sha256": self.profile_sha256,
+                                           "capture_sha256": guard.profile.digest if guard else ""})
         except Exception:
             response.success = False
             response.message = "motion readback/configuration unavailable"
         return response
 
-    @staticmethod
-    def accept_goal(request):
-        # Validation and duplicate handling stay in the executor so callers
-        # receive a correlated terminal result instead of a silent rejection.
+    def publish_display(self, data):
+        self.display_publisher.publish(String(data=json.dumps({
+            **data, "mode": self.execution_mode,
+        }, allow_nan=False)))
+
+    def hold_scan(self, request, response):
+        try:
+            evidence = self.motion_executor.scan_hold(request)
+        except (ValueError, _MotionFailure, _MotionUnknown) as error:
+            response.reason = str(error)
+        else:
+            response.accepted = True
+            response.hold_id = evidence["hold_id"]
+            response.evidence_json = json.dumps(evidence, allow_nan=False)
+        return response
+
+    def accept_goal(self, request):
+        executor = self.motion_executor
+        with executor._lock:
+            guard = executor.scan_guard
+            if guard is not None:
+                if guard.active is not None or executor.queued_goals:
+                    return GoalResponse.REJECT
+                executor.queued_goals.add(request.command_id)
         return GoalResponse.ACCEPT
 
     async def execute_motion(self, goal_handle):
@@ -165,7 +198,11 @@ class MotionActionNode(Node):
             self.executor.wake()
 
         worker_future.add_done_callback(finish)
-        status = await result_future
+        try:
+            status = await result_future
+        finally:
+            with self.motion_executor._lock:
+                self.motion_executor.queued_goals.discard(command.command_id)
         result = Motion.Result(**status.as_dict())
         if status.state == "completed":
             goal_handle.succeed()
@@ -226,12 +263,15 @@ def main(args=None):
     parser = argparse.ArgumentParser(description="Explicit profile; dry-run by default")
     parser.add_argument("--config", required=True)
     parser.add_argument("--mode", choices=("dry-run", "real"), default="dry-run")
+    parser.add_argument("--capture-profile", help="measured exposure and observation hold profile")
     options = parser.parse_args(remove_ros_args(args=args)[1:])
     rclpy.init(args=args)
     node = None
     executor = None
     try:
-        node = MotionActionNode(profile_path=options.config, execution_mode=options.mode)
+        capture_profile = ScanProfile.load(options.capture_profile) if options.capture_profile else None
+        node = MotionActionNode(profile_path=options.config, execution_mode=options.mode,
+                                capture_profile=capture_profile)
         from rclpy.executors import MultiThreadedExecutor
         executor = MultiThreadedExecutor(num_threads=3)
         executor.add_node(node)

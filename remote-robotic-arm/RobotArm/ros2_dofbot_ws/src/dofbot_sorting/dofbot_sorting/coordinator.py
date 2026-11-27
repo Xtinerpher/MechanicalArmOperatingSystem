@@ -8,6 +8,7 @@ from uuid import uuid4
 from .backend_contracts import COLORS
 from .contracts import MotionCommand, MotionStatus
 from .localization import CalibrationError, LocalizationError
+from .scan_safety import validate_capture_evidence
 from .storage import Queries
 
 
@@ -29,6 +30,7 @@ class BatchCoordinator:
         config_sha256,
         model_version,
         adoption_threshold,
+        require_capture_proof=False,
     ):
         if not 0 <= adoption_threshold <= 1:
             raise ValueError("adoption threshold must be in [0,1]")
@@ -37,6 +39,7 @@ class BatchCoordinator:
         self.image_root = image_root
         self.config_sha256, self.model_version = config_sha256, model_version
         self.threshold = adoption_threshold
+        self.require_capture_proof = require_capture_proof
         self.queries = Queries(self.store.path)
         self._worker = Lock()
         self.fault = ""
@@ -79,12 +82,11 @@ class BatchCoordinator:
                 if not pending:
                     self.store.finish_batch(batch_id)
                     return True
-                # A missed target's dedicated recheck takes priority over others.
-                target = sorted(
-                    pending, key=lambda t: (-t["recheck_count"], t["target_id"])
-                )[0]
+                order = {color: index for index, color in enumerate(batch["expected_colors"])}
+                target = min(pending, key=lambda t: (t["recheck_count"], order[t["color"]]))
                 self.store.set_phase(batch_id, "observing")
-            if not self._motion(batch_id, MotionCommand(uuid4().hex, "observe")):
+            observe_command_id = uuid4().hex
+            if not self._motion(batch_id, MotionCommand(observe_command_id, "observe")):
                 return True
             with self.control.lock:
                 if not self._running(batch_id):
@@ -93,7 +95,8 @@ class BatchCoordinator:
                 scan_id = uuid4().hex
                 self.store.reserve_scan(batch_id, scan_id)
             try:
-                response = self.transport.scan(batch_id, scan_id)
+                options = {"observe_command_id": observe_command_id} if self.require_capture_proof else {}
+                response = self.transport.scan(batch_id, scan_id, **options)
             except Exception as error:
                 with self.control.lock:
                     # Communication has no Scan status. Leave the reserved scan
@@ -103,9 +106,12 @@ class BatchCoordinator:
             if not isinstance(response, dict):
                 response = asdict(response)
             response = json.loads(json.dumps(response, allow_nan=False))
+            hold = response.pop("_observation_hold", None)
             with self.control.lock:
                 if not self.store.archive_scan(
-                    batch_id, scan_id, response, self.image_root
+                    batch_id, scan_id, response, self.image_root,
+                    evidence_check=(lambda metadata: validate_capture_evidence(metadata, hold))
+                    if self.require_capture_proof else None,
                 ):
                     return True
                 if not self._running(batch_id):
@@ -133,17 +139,16 @@ class BatchCoordinator:
                 matches = [
                     d for d in response["detections"] if d["color"] == target["color"]
                 ]
-                reason = "expected color missing"
+                reliable = [match for match in matches if match["score"] >= self.threshold]
+                if len(reliable) > 1:
+                    self._review(batch_id, "multiple reliable candidates of the expected color")
+                    return True
+                reason = "candidate confidence below adoption threshold" if matches else "expected color missing"
                 point = None
-                if len(matches) != 1:
-                    if matches:
-                        reason = "multiple candidates of the expected color"
-                elif matches[0]["score"] < self.threshold:
-                    reason = "candidate confidence below adoption threshold"
-                else:
+                if reliable:
                     try:
                         point = self.localizer.localize(
-                            matches[0]["bbox_px"], response["image_space"]
+                            reliable[0]["bbox_px"], response["image_space"]
                         )
                     except CalibrationError as error:
                         self._review(batch_id, "calibration error: " + str(error))
@@ -157,7 +162,7 @@ class BatchCoordinator:
                         )
                     else:
                         self.store.record_recheck(
-                            batch_id, target["target_id"], scan_id
+                            batch_id, target["target_id"], scan_id, reason=reason
                         )
                     return True
                 self.store.set_phase(batch_id, "executing")

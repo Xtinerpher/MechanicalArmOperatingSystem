@@ -19,7 +19,9 @@ defineEmits<{ select: [id: string] }>();
             }}<small>{{ colorInfo(target.color).category }}</small></span
           >
           <span class="target-state" :class="target.state">{{
-            TARGET_LABELS[target.state]
+            target.state === "pending" && target.recheck_count === 1
+              ? "待复查"
+              : TARGET_LABELS[target.state]
           }}</span>
         </summary>
         <div class="target-details">
@@ -32,9 +34,6 @@ defineEmits<{ select: [id: string] }>();
           </p>
           <p v-if="target.command_id">
             动作 <code>{{ target.command_id }}</code>
-          </p>
-          <p v-if="target.recheck_count !== null">
-            专门复查 {{ target.recheck_count }} 次
           </p>
         </div>
       </details>

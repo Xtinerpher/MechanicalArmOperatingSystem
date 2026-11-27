@@ -97,9 +97,7 @@ watch(
           :scan="batch.latest_scan"
           phase="历史扫描"
           :stale="false"
-          :panel="false"
           :demo="demo"
-          historical
           @zoom="(s, k) => $emit('zoom', s, k)"
         />
       </section>

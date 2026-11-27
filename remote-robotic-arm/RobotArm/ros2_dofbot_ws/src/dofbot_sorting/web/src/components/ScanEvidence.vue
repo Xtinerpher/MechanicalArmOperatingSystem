@@ -17,9 +17,7 @@ defineEmits<{ zoom: [scan: Scan, kind: ImageKind] }>();
       :scan="scan"
       :phase="phase"
       :stale="stale"
-      :panel="false"
       :demo="demo"
-      historical
       @zoom="(s, k) => $emit('zoom', s, k)"
     /><DetectionCandidates :scan="scan" />
   </div>

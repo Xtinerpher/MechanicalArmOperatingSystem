@@ -899,15 +899,32 @@ td,
   margin: 0;
   overflow-wrap: anywhere;
 }
-.arm-stage {
-  height: 460px;
-  background: var(--soft);
-  display: grid;
-  place-content: center;
-  color: var(--muted);
+.workbench-visual > .visual {
+  border: 0;
+  border-radius: 0;
 }
-.arm-stage h3 {
-  font-size: 18px;
+.monitor-pane {
+  padding-top: 12px;
+}
+.arm-canvas canvas {
+  display: block;
+  cursor: grab;
+  touch-action: none;
+}
+.arm-canvas canvas:active {
+  cursor: grabbing;
+}
+.motion-position {
+  margin: 0;
+  padding: 0 14px 12px;
+}
+.color-order li {
+  padding: 3px 0;
+}
+.color-order li > div {
+  display: inline-flex;
+  gap: 12px;
+  margin-left: 12px;
 }
 .target-entry {
   border-bottom: 1px solid #e0e5ea;

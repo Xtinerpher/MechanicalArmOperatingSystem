@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { nextTick, ref, useId, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, ref, useId, watch } from "vue";
+import { PanelRightClose, PanelRightOpen } from "@lucide/vue";
+import type { ConsoleGateway } from "../api/gateway";
+import CameraPreview from "./CameraPreview.vue";
 import {
   type Batch,
   type Color,
@@ -19,7 +22,16 @@ import StatusBadge from "./StatusBadge.vue";
 import TargetList from "./TargetList.vue";
 import ResultTable from "./ResultTable.vue";
 import EventTimeline from "./EventTimeline.vue";
+const ArmView = defineAsyncComponent(() => import("./ArmView.vue"));
+const views = [
+  { id: "image", label: "识别画面" },
+  { id: "camera", label: "实时相机" },
+  { id: "arm", label: "机械臂三维" },
+] as const;
+const view = ref<(typeof views)[number]["id"]>("image");
+
 const props = defineProps<{
+  gateway: ConsoleGateway;
   batch: Batch | null;
   readiness: Readiness | null;
   preparing: boolean;
@@ -48,6 +60,8 @@ const panel = ref(true),
   targetId = ref("");
 const selectedPhase = ref<Phase | null>(null);
 const phaseInspectorId = useId();
+const targets = computed(() => (props.batch?.expected_colors ?? []).flatMap((color) =>
+  props.batch?.targets.filter((target) => target.color === color) ?? []));
 function inspectPhase(phase: Phase) {
   selectedPhase.value = selectedPhase.value === phase ? null : phase;
 }
@@ -109,18 +123,34 @@ watch(
       :class="{ 'aux-collapsed': !panel && !preparing }"
     >
       <div class="observation-column">
-        <ImageViewer
-          :key="preparing ? 'preparation' : batch?.batch_id"
-          :scan="preparing ? null : batch?.latest_scan || null"
-          :phase="preparing ? '等待本批扫描' : phase"
-          :stale="!connected"
-          :panel="panel"
-          :demo="demo"
-          :show-panel-toggle="!preparing"
-          @toggle-panel="panel = !panel"
-          @zoom="(s, k) => $emit('zoom', s, k)"
-        />
-        <details v-if="batch && !preparing" class="candidate-disclosure">
+        <section class="visual workbench-visual" aria-label="主展示区">
+          <div class="visual-heading">
+            <div class="view-tabs" aria-label="主展示内容">
+              <button v-for="option in views" :key="option.id" type="button"
+                :aria-pressed="view === option.id" @click="view = option.id">
+                {{ option.label }}
+              </button>
+            </div>
+            <button v-if="!preparing" type="button" class="icon-button"
+              :aria-label="panel ? '收起辅助信息' : '展开辅助信息'" :aria-expanded="panel"
+              @click="panel = !panel">
+              <PanelRightClose v-if="panel" :size="17" /><PanelRightOpen v-else :size="17" />
+            </button>
+          </div>
+          <ImageViewer v-if="view === 'image'"
+            :key="preparing ? 'preparation' : batch?.batch_id"
+            :scan="preparing ? null : batch?.latest_scan || null"
+            :phase="preparing ? '等待本批扫描' : phase"
+            :stale="!connected"
+            :demo="demo"
+            @zoom="(s, k) => $emit('zoom', s, k)"
+          />
+          <CameraPreview v-else-if="view === 'camera'" :gateway="gateway"
+            :sample="demo ? batch?.latest_scan ?? null : null" />
+          <ArmView v-else :gateway="gateway" :batch="preparing ? null : batch"
+            :connected="connected" />
+        </section>
+        <details v-if="view === 'image' && batch && !preparing" class="candidate-disclosure">
           <summary>
             扫描候选 {{ batch.latest_scan?.detections.length ?? "—" }} 个
           </summary>
@@ -152,7 +182,7 @@ watch(
             <span class="caption">{{ batch.expected_colors.length }} 件</span>
           </div>
           <TargetList
-            :targets="batch.targets"
+            :targets="targets"
             selectable
             :selected-id="targetId"
             @select="targetId = $event"

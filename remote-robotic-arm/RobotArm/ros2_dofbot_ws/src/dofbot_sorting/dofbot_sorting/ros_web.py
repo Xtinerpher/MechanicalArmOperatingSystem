@@ -6,6 +6,8 @@ Only control/session/readiness/heartbeat clients exist here: no Motion or Scan c
 
 from threading import BoundedSemaphore, Event, Lock, Thread
 import time
+from datetime import datetime, timezone
+import json
 
 from .backend_contracts import BackendError, DEVICES, timestamp
 
@@ -19,6 +21,8 @@ class RosGateway:
         self.capacity = BoundedSemaphore(max_pending)
         self.lock = Lock()
         self.pending = set()
+        self.preview = None
+        self.motion_display = None
         self.started, self.closed = False, False
         self.context = self.node = self.executor = self.thread = None
 
@@ -42,6 +46,14 @@ class RosGateway:
                            "readiness": (RuntimeReadiness, "runtime_readiness"), "heartbeat": (SessionHeartbeat, "session_heartbeat")}
             self.types = {key: value[0] for key, value in definitions.items()}
             self.clients = {key: self.node.create_client(kind, endpoint) for key, (kind, endpoint) in definitions.items()}
+            from rclpy.qos import qos_profile_sensor_data, QoSProfile
+            from sensor_msgs.msg import CompressedImage
+            from std_msgs.msg import String
+
+            self.node.create_subscription(
+                CompressedImage, "camera_preview", self._preview_received,
+                QoSProfile(depth=1, reliability=qos_profile_sensor_data.reliability))
+            self.node.create_subscription(String, "motion_display", self._motion_received, 10)
             self.executor = SingleThreadedExecutor(context=self.context)
             self.executor.add_node(self.node)
             self.thread = Thread(target=self.executor.spin, name="web-ros-executor", daemon=True)
@@ -50,6 +62,47 @@ class RosGateway:
         except BaseException:
             self.close()
             raise
+
+    def _preview_received(self, message):
+        stamp = message.header.stamp
+        epoch = stamp.sec + stamp.nanosec / 1e9
+        if message.format != "jpeg" or not 0 <= time.time() - epoch <= 2:
+            return
+        if not 0 < len(message.data) <= 1_000_000:
+            return
+        current = bytes(message.data)
+        if current.startswith(b"\xff\xd8"):
+            self.preview = (current, epoch)
+
+    def camera_preview(self):
+        preview = self.preview
+        if preview is None or not 0 <= time.time() - preview[1] <= 2:
+            raise BackendError("camera_unavailable", "camera preview is unavailable", 503)
+        return preview[0], datetime.fromtimestamp(preview[1], timezone.utc).isoformat()
+
+    def _motion_received(self, message):
+        try:
+            display = json.loads(message.data)
+            if (display["mode"] in ("real", "dry-run") and display["command_id"] and
+                    type(display["stage_started_ns"]) is int):
+                self.motion_display = (display, time.monotonic())
+        except (ValueError, TypeError, KeyError):
+            return
+
+    def current_motion_display(self):
+        entry = self.motion_display
+        if entry is None:
+            return None
+        display, received = entry
+        stage_ms = max(0, (time.monotonic_ns() - display["stage_started_ns"]) // 1_000_000)
+        readback = display["readback"]
+        return {
+            **display, "stage_ms": stage_ms,
+            "stale": time.monotonic() - received > 3,
+            "readback_at": datetime.fromtimestamp(
+                time.time() + (readback["end_ns"] - time.monotonic_ns()) / 1e9,
+                timezone.utc).isoformat(),
+        }
 
     def _call(self, name, fields):
         request_id = fields.get("request_id")

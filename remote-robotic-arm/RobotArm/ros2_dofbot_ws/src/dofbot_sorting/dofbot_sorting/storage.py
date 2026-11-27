@@ -104,6 +104,20 @@ class Queries(Database):
         result["action_detail"] = motion["phase"] if motion else ""
         return result
 
+    def display_target(self, batch_id):
+        identifier(batch_id)
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT m.batch_id,m.target_id,m.command_id,m.parameters_json,"
+                "b.state AS batch_state,t.state AS target_state,t.reason "
+                "FROM motions m JOIN batches b USING(batch_id) JOIN targets t ON m.target_id=t.target_id "
+                "WHERE m.batch_id=? AND m.action='sort' ORDER BY m.rowid DESC LIMIT 1", (batch_id,)).fetchone()
+        if row is None:
+            return None
+        target = dict(row)
+        target["pick_mm"] = json.loads(target.pop("parameters_json"))["pick_mm"]
+        return target
+
     def batch(self, batch_id):
         identifier(batch_id)
         with self.connection() as conn:
@@ -239,7 +253,7 @@ class Store(Database):
             conn.execute("INSERT INTO scans(scan_id,batch_id,requested_at) VALUES(?,?,?)",
                          (identifier(scan_id), batch_id, timestamp(requested_at or utc_now())))
 
-    def archive_scan(self, batch_id, scan_id, response, image_root):
+    def archive_scan(self, batch_id, scan_id, response, image_root, *, evidence_check=None):
         """Coordinator hook: verify PR #23 files before committing any candidates.
 
         False means archive evidence failed and the batch now needs review.
@@ -250,6 +264,8 @@ class Store(Database):
 
         try:
             result, metadata = ImageFiles(image_root).read_scan(batch_id, scan_id, response)
+            if result["status"] == "OK" and evidence_check is not None:
+                evidence_check(metadata)
             self.save_scan(batch_id, scan_id, result, metadata=metadata)
         except (OSError, ValueError, KeyError, TypeError, Image.DecompressionBombError):
             self.save_scan(batch_id, scan_id, {
@@ -325,7 +341,7 @@ class Store(Database):
             conn.execute("UPDATE batches SET phase=?,revision=revision+1,updated_at=? WHERE batch_id=?", (phase, now, batch_id))
             self.event(conn, batch_id, "running", phase=phase, occurred_at=now)
 
-    def record_recheck(self, batch_id, target_id, scan_id):
+    def record_recheck(self, batch_id, target_id, scan_id, *, reason="target requires recheck"):
         with self.connection(write=True) as conn:
             row = conn.execute("SELECT t.*,b.state AS batch_state FROM targets t JOIN batches b USING(batch_id) "
                                "WHERE t.batch_id=? AND t.target_id=?", (batch_id, target_id)).fetchone()
@@ -333,7 +349,10 @@ class Store(Database):
             if (row is None or row["batch_state"] != "running" or row["state"] != "pending"
                     or row["recheck_count"] != 0 or scan is None or scan[0] != "OK"):
                 raise ValueError("target recheck not allowed")
-            conn.execute("UPDATE targets SET recheck_count=1,scan_id=? WHERE target_id=?", (scan_id, target_id))
+            conn.execute("UPDATE targets SET recheck_count=1,scan_id=?,reason=? WHERE target_id=?",
+                         (scan_id, reason, target_id))
+            self.event(conn, batch_id, "pending", reason + "; queued for recheck",
+                       target_id=target_id, scan_id=scan_id)
             conn.execute("UPDATE batches SET revision=revision+1,updated_at=? WHERE batch_id=?", (utc_now(), batch_id))
 
     def skip_target(self, batch_id, target_id, reason, *, scan_id=None):

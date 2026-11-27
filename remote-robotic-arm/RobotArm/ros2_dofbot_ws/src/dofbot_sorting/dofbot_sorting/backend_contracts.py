@@ -74,7 +74,7 @@ class Control:
                 raise ValueError("unexpected control fields")
             if self.action == "close_review" and not self.review_note.strip():
                 raise ValueError("close_review requires a review note")
-        object.__setattr__(self, "expected_colors", tuple(sorted(colors)))
+        object.__setattr__(self, "expected_colors", colors)
         object.__setattr__(self, "review_note", self.review_note.strip())
 
     def payload(self):
