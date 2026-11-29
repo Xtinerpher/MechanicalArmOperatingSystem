@@ -12,7 +12,7 @@ async (page) => {
     .getByRole("button", { name: "新建批次", exact: true })
     .first()
     .click();
-  await page.getByRole("button", { name: "启动批次", exact: true }).waitFor();
+  await page.getByRole("button", { name: "开始任务", exact: true }).waitFor();
   const pendingKey = "sorting-pending-control";
   let controlPosts = 0,
     queries = 0,
@@ -42,7 +42,7 @@ async (page) => {
     },
     { times: 1 },
   );
-  await page.getByRole("button", { name: "启动批次", exact: true }).click();
+  await page.getByRole("button", { name: "开始任务", exact: true }).click();
   await page.waitForFunction(
     (key) => sessionStorage.getItem(key) === null,
     pendingKey,

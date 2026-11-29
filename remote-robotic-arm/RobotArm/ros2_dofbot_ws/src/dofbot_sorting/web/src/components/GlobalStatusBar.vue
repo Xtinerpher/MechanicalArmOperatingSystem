@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { RefreshCw, Wifi, WifiOff, Square, ShieldCheck } from "@lucide/vue";
+import { RefreshCw, Wifi, WifiOff, Square, ShieldCheck, X } from "@lucide/vue";
 import { isActive, type Batch } from "../domain";
 import StatusBadge from "./StatusBadge.vue";
 const statusRoot = ref<HTMLElement | null>(null);
@@ -23,6 +23,7 @@ const props = defineProps<{
   busy: boolean;
   uncertain: boolean;
   message: string;
+  voiceDisconnected?: boolean;
   pendingResult: { action: string; batch_id: string } | null;
   claimable: boolean;
   configured: boolean;
@@ -34,6 +35,7 @@ defineEmits<{
   stop: [];
   review: [];
   current: [];
+  dismissVoiceWarning: [];
 }>();
 const connectionLabel = computed(() =>
   props.loading ? "正在连接" : props.connected ? "服务已连接" : "连接待确认",
@@ -87,6 +89,15 @@ const connectionLabel = computed(() =>
       </button>
     </header>
     <div class="global-notices" aria-live="polite">
+      <div v-if="voiceDisconnected" class="notice danger" role="alert">
+        <strong>语音已断开，请使用网页停止按钮</strong>
+        <button
+          type="button"
+          class="icon-button"
+          aria-label="关闭语音断开提示"
+          @click="$emit('dismissVoiceWarning')"
+        ><X :size="18" aria-hidden="true" /></button>
+      </div>
       <div
         v-if="message || uncertain || (!connected && !loading)"
         class="notice"

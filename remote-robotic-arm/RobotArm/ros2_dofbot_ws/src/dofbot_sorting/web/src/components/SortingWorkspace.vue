@@ -1,18 +1,16 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, ref, useId, watch } from "vue";
+import { defineAsyncComponent, nextTick, ref, useId, watch } from "vue";
 import { PanelRightClose, PanelRightOpen } from "@lucide/vue";
 import type { ConsoleGateway } from "../api/gateway";
 import CameraPreview from "./CameraPreview.vue";
 import {
   type Batch,
-  type Color,
   type Readiness,
   type Scan,
   type ImageKind,
   type Phase,
 } from "../domain";
 import DetectionCandidates from "./DetectionCandidates.vue";
-import BatchPreparation from "./BatchPreparation.vue";
 import TaskControlPanel from "./TaskControlPanel.vue";
 import DeviceReadiness from "./DeviceReadiness.vue";
 import ImageViewer from "./ImageViewer.vue";
@@ -32,22 +30,16 @@ const view = ref<(typeof views)[number]["id"]>("image");
 
 const props = defineProps<{
   gateway: ConsoleGateway;
-  batch: Batch | null;
+  batch: Batch;
   readiness: Readiness | null;
-  preparing: boolean;
   connected: boolean;
   canControl: boolean;
-  claimable: boolean;
   busy: boolean;
   controlReason: string;
-  roleLabel: string;
   phase: string;
   demo: boolean;
 }>();
-const colors = defineModel<Color[]>("colors", { required: true });
 defineEmits<{
-  start: [];
-  claim: [];
   stop: [];
   review: [];
   prepare: [];
@@ -60,8 +52,6 @@ const panel = ref(true),
   targetId = ref("");
 const selectedPhase = ref<Phase | null>(null);
 const phaseInspectorId = useId();
-const targets = computed(() => (props.batch?.expected_colors ?? []).flatMap((color) =>
-  props.batch?.targets.filter((target) => target.color === color) ?? []));
 function inspectPhase(phase: Phase) {
   selectedPhase.value = selectedPhase.value === phase ? null : phase;
 }
@@ -90,9 +80,9 @@ watch(
       <div>
         <h1>分拣作业</h1>
       </div>
-      <StatusBadge v-if="batch && !preparing" :state="batch.state" />
+      <StatusBadge :state="batch.state" />
     </div>
-    <div v-if="batch && !preparing" class="batch-context">
+    <div class="batch-context">
       <div class="batch-line">
         <strong class="mono">{{ batch.batch_id }}</strong><button
           class="inline-link"
@@ -120,7 +110,7 @@ watch(
     </div>
     <div
       class="operation-grid"
-      :class="{ 'aux-collapsed': !panel && !preparing }"
+      :class="{ 'aux-collapsed': !panel }"
     >
       <div class="observation-column">
         <section class="visual workbench-visual" aria-label="主展示区">
@@ -131,58 +121,44 @@ watch(
                 {{ option.label }}
               </button>
             </div>
-            <button v-if="!preparing" type="button" class="icon-button"
+            <button type="button" class="icon-button"
               :aria-label="panel ? '收起辅助信息' : '展开辅助信息'" :aria-expanded="panel"
               @click="panel = !panel">
               <PanelRightClose v-if="panel" :size="17" /><PanelRightOpen v-else :size="17" />
             </button>
           </div>
-          <ImageViewer v-if="view === 'image'"
-            :key="preparing ? 'preparation' : batch?.batch_id"
-            :scan="preparing ? null : batch?.latest_scan || null"
-            :phase="preparing ? '等待本批扫描' : phase"
+          <ImageViewer v-show="view === 'image'"
+            :scan="batch.latest_scan"
+            :phase="phase"
             :stale="!connected"
             :demo="demo"
             @zoom="(s, k) => $emit('zoom', s, k)"
           />
-          <CameraPreview v-else-if="view === 'camera'" :gateway="gateway"
+          <CameraPreview v-if="view === 'camera'" :gateway="gateway"
             :sample="demo ? batch?.latest_scan ?? null : null" />
-          <ArmView v-else :gateway="gateway" :batch="preparing ? null : batch"
+          <ArmView v-else-if="view === 'arm'" :gateway="gateway" :batch="batch"
             :connected="connected" />
         </section>
-        <details v-if="view === 'image' && batch && !preparing" class="candidate-disclosure">
+        <details class="candidate-disclosure">
           <summary>
             扫描候选 {{ batch.latest_scan?.detections.length ?? "—" }} 个
           </summary>
           <DetectionCandidates :scan="batch.latest_scan" />
         </details>
-        <div v-if="batch && !preparing" class="scan-entry">
+        <div class="scan-entry">
           <button class="inline-link" @click="$emit('inspect')">
             进入视觉检查
           </button>
         </div>
       </div>
-      <BatchPreparation
-        v-if="preparing"
-        v-model:colors="colors"
-        :readiness="readiness"
-        :connected="connected"
-        :can-control="canControl"
-        :claimable="claimable"
-        :busy="busy"
-        :control-reason="controlReason"
-        :role-label="roleLabel"
-        @start="$emit('start')"
-        @claim="$emit('claim')"
-      />
-      <aside v-else-if="batch" class="task-column" aria-label="当前任务与控制">
+      <aside class="task-column" aria-label="当前任务与控制">
         <section v-if="panel" class="target-panel">
           <div class="section-heading">
             <h2>预期目标</h2>
             <span class="caption">{{ batch.expected_colors.length }} 件</span>
           </div>
           <TargetList
-            :targets="targets"
+            :targets="batch.targets"
             selectable
             :selected-id="targetId"
             @select="targetId = $event"
@@ -210,7 +186,6 @@ watch(
       </aside>
     </div>
     <EventTimeline
-      v-if="batch && !preparing"
       :batch="batch"
       :target-id="targetId"
       @clear="targetId = ''"

@@ -918,6 +918,66 @@ td,
   margin: 0;
   padding: 0 14px 12px;
 }
+.preparation-panel .preparation-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(285px, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+.preparation-grid .placement {
+  padding-top: 0;
+  margin-top: 0;
+  border-top: 0;
+}
+@media (max-width: 760px) {
+  .preparation-panel .preparation-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.preparation-panel .voice-controls,
+.preparation-panel .voice-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.preparation-panel .voice-controls {
+  gap: 16px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.preparation-panel .voice-switch {
+  cursor: pointer;
+}
+.preparation-panel .voice-switch input {
+  appearance: none;
+  width: 36px;
+  height: 20px;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--soft);
+  display: grid;
+  align-items: center;
+}
+.preparation-panel .voice-switch input::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  margin-left: 2px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.preparation-panel .voice-switch input:checked {
+  background: var(--primary);
+}
+.preparation-panel .voice-switch input:checked::before {
+  transform: translateX(16px);
+  background: white;
+}
+.preparation-panel .voice-switch input:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
 .color-order li {
   padding: 3px 0;
 }
@@ -1140,7 +1200,6 @@ td,
 }
 .device-inspection {
   display: block;
-  max-width: 960px;
   padding: 24px;
   background: white;
   border: 1px solid var(--line);

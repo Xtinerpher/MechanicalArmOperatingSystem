@@ -13,10 +13,12 @@
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1",
     "typecheck": "vue-tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepare:voice": "node scripts/prepare-voice.mjs"
   },
   "dependencies": {
     "@lucide/vue": "1.68.0",
+    "@sherpaw/asr": "0.3.0",
     "three": "0.183.2",
     "vue": "3.5.44"
   },

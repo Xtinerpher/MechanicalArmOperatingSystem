@@ -53,6 +53,10 @@ export function useConsole(gateway: ConsoleGateway, pollIntervalMs: number) {
     gateway.mode === "http" ? saved() : null,
   );
   const uncertain = ref(!!originalRequest.value);
+  // A start is unresolved until its original request has an authoritative result.
+  const startDecision = ref<string | null | undefined>(
+    originalRequest.value?.action === "start" ? undefined : null,
+  );
   const pendingResult = ref<{
     action: ControlRequest["action"];
     batch_id: string;
@@ -147,6 +151,8 @@ export function useConsole(gateway: ConsoleGateway, pollIntervalMs: number) {
     originalRequest.value = null;
     uncertain.value = false;
     retain(null);
+    if (request.action === "start")
+      startDecision.value = result.accepted ? result.batch_id : null;
     if (result.accepted) {
       error.value = "";
       pendingResult.value = {
@@ -325,6 +331,7 @@ export function useConsole(gateway: ConsoleGateway, pollIntervalMs: number) {
       error.value = (e as Error).message;
       return false;
     }
+    if (action === "start") startDecision.value = undefined;
     busy.value = true;
     error.value = "";
     if (gateway.mode === "http") {
@@ -337,6 +344,8 @@ export function useConsole(gateway: ConsoleGateway, pollIntervalMs: number) {
       originalRequest.value = null;
       retain(null);
       uncertain.value = false;
+      if (action === "start")
+        startDecision.value = result.accepted ? result.batch_id : null;
       if (result.accepted)
         pendingResult.value = { action, batch_id: result.batch_id };
       else error.value = result.reason;
@@ -350,6 +359,7 @@ export function useConsole(gateway: ConsoleGateway, pollIntervalMs: number) {
         uncertain.value = true;
         connected.value = false;
       } else {
+        if (action === "start") startDecision.value = null;
         originalRequest.value = null;
         retain(null);
       }
@@ -415,6 +425,7 @@ export function useConsole(gateway: ConsoleGateway, pollIntervalMs: number) {
     connectionError,
     uncertain,
     pendingResult,
+    startDecision,
     refresh,
     refreshRecent,
     control,

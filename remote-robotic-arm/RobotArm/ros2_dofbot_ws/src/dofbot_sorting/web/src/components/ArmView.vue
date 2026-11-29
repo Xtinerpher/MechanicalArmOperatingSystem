@@ -52,6 +52,7 @@ const showPoint = computed(() => props.batch?.state !== "running" || props.batch
 const poseLabel = computed(() => {
   const display = data.value;
   if (!display?.readback) return "暂无关节数据";
+  if (display.mode === "demo") return animateStage.value ? "示例动作" : "示例姿态";
   if (display.mode === "dry-run") return "试运行姿态";
   if (unavailable.value || display.stale || !props.connected) return "上次关节读数";
   return animateStage.value ? "计划动作" : "实测姿态";

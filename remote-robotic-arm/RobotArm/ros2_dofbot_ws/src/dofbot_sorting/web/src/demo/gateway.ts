@@ -102,6 +102,28 @@ export class DemoGateway implements ConsoleGateway {
       },
     });
   }
+  async motionDisplay(batchId: string) {
+    const batch = this.current;
+    const target = batch?.targets.find((item) => item.state === "processing");
+    if (!batch || batch.batch_id !== batchId || !target) return null;
+    const poses = [[70, 112, 70, 113, 90, 55], [116, 128, 52, 97, 100, 75]];
+    const duration = 5200;
+    const elapsed = performance.now();
+    const stage = Math.floor(elapsed / duration) % poses.length;
+    return {
+      command_id: target.command_id || "demo-motion",
+      target_id: target.target_id,
+      pick_mm: { x: -54, y: 150, z: 15 },
+      batch_state: batch.state,
+      target_state: target.state,
+      state: batch.state,
+      mode: "demo",
+      stage,
+      stage_ms: elapsed % duration,
+      steps: poses.map((angles_deg) => ({ angles_deg, duration_ms: duration, phase: "transfer" })),
+      readback: { angles_deg: poses[1 - stage] },
+    };
+  }
   async history(query: HistoryQuery) {
     return structuredClone(
       filterHistory(

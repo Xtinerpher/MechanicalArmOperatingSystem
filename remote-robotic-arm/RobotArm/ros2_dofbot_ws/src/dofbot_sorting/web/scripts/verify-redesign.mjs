@@ -217,9 +217,11 @@ try {
   await page.getByRole("button", { name: "关闭阶段详情", exact: true }).click();
   await shot(page, "demo-running-1440");
   await page.getByRole("button", { name: "机械臂三维", exact: true }).click();
+  await page.getByText("示例动作", { exact: true }).waitFor();
   check(
-    "F32 三维入口保留真实空态",
-    await page.getByText("暂无关节数据").isVisible(),
+    "F32 三维显示已标注的示例动作，扫描候选仍可查看",
+    await page.locator(".arm-canvas canvas").isVisible() &&
+      await page.getByText("扫描候选 3 个", { exact: true }).isVisible(),
   );
   await page.getByRole("button", { name: "识别画面", exact: true }).click();
   await page.getByRole("button", { name: "收起辅助信息" }).click();
@@ -310,7 +312,7 @@ try {
       check(
         "F11 零颜色禁止启动",
         await page
-          .getByRole("button", { name: "启动批次", exact: true })
+          .getByRole("button", { name: "开始任务", exact: true })
           .isDisabled(),
       );
     }
@@ -752,16 +754,16 @@ try {
   await p.getByText("隔离测试相机尚未就绪", { exact: true }).waitFor();
   check(
     "F10/F11 就绪阻塞原因同屏并禁止启动",
-    await p.getByRole("button", { name: "启动批次", exact: true }).isDisabled(),
+    await p.getByRole("button", { name: "开始任务", exact: true }).isDisabled(),
   );
   readiness.ready = true;
   readiness.devices[0].ready = true;
   readiness.devices[0].reason = "";
   await until(() =>
-    p.getByRole("button", { name: "启动批次", exact: true }).isEnabled(),
+    p.getByRole("button", { name: "开始任务", exact: true }).isEnabled(),
   );
   f.hold = true;
-  await p.getByRole("button", { name: "启动批次", exact: true }).click();
+  await p.getByRole("button", { name: "开始任务", exact: true }).click();
   await p.getByText("控制结果待核对", { exact: true }).waitFor();
   await until(() => f.requestGets > 0);
   await shot(p, "isolated-http-uncertain");
@@ -773,16 +775,16 @@ try {
   await p.getByRole("button", { name: "重新查询", exact: true }).click();
   await until(() => f.resolves === 1);
   await until(() =>
-    p.getByRole("button", { name: "启动批次", exact: true }).isEnabled(),
+    p.getByRole("button", { name: "开始任务", exact: true }).isEnabled(),
   );
   check("F13 not_found后携完整原请求收敛", f.controls.length === 1);
   f.hold = false;
   f.deferSnapshot = true;
-  await p.getByRole("button", { name: "启动批次", exact: true }).click();
+  await p.getByRole("button", { name: "开始任务", exact: true }).click();
   await p.getByText("请求已接受", { exact: true }).waitFor();
   check(
     "F14 接受后等待权威快照，禁止重复启动",
-    await p.getByRole("button", { name: "启动批次", exact: true }).isDisabled(),
+    await p.getByRole("button", { name: "开始任务", exact: true }).isDisabled(),
   );
   await shot(p, "isolated-http-accepted");
   f.deferSnapshot = false;
@@ -943,7 +945,7 @@ try {
     "F01 缺配保持不可控制且不退Demo",
     (await configPage.locator(".preview-bar").count()) === 0 &&
       (await configPage
-        .getByRole("button", { name: "启动批次", exact: true })
+        .getByRole("button", { name: "开始任务", exact: true })
         .isDisabled()),
   );
   await ctx.close();
