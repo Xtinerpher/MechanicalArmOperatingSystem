@@ -200,6 +200,54 @@ class MotionExecutorTests(unittest.TestCase):
         self.assertEqual(actuator.poses, [])
         self.assertEqual(actuator.reads, 1)
 
+    def test_observation_hold_checks_fixed_angles_and_exposure_interval(self):
+        config = replace(
+            motion_config(), observation_joints_deg=(90.4,) * 5,
+            gripper_open_deg=20.4, observation_tolerance_deg=0.75,
+        )
+        profile = SimpleNamespace(
+            pose_margin_deg=0.25, max_pose_gap_ns=100, digest="measured-profile",
+        )
+        cases = (
+            ("within measured bounds", 20.5, 110, None),
+            ("insufficient margin at gripper", 20.6, 110, "pose margin"),
+            ("same angles after the measured gap", 19.5, 111, "measured gap"),
+        )
+        for name, gripper, after_end, error in cases:
+            with (
+                self.subTest(name=name),
+                patch("dofbot_sorting.scan_safety.boot_id", return_value="boot"),
+                patch("dofbot_sorting.motion.monotonic_ns", side_effect=(10, 20, 60, after_end)),
+                patch(
+                    "dofbot_sorting.scan_safety.monotonic_ns",
+                    side_effect=(30, 31, 55, 56, after_end + 1, after_end + 2),
+                ),
+            ):
+                actuator = FakeActuator(readback=(90.0,) * 5 + (19.5,))
+                executor = MotionExecutor(
+                    FakeKinematics(), actuator, config, capture_profile=profile,
+                )
+                result = executor.execute(MotionCommand("observe", "observe"))
+                self.assertEqual(result.state, "completed")
+                request = SimpleNamespace(
+                    operation="begin", batch_id="batch", scan_id="scan",
+                    observe_command_id="observe", deadline_ns=200,
+                )
+                request.hold_id = executor.scan_hold(request)["hold_id"]
+                request.operation = "verify"
+                request.stream_id, request.frame_sequence = "stream", 1
+                request.exposure_start_ns, request.exposure_end_ns = 40, 50
+                actuator.readback = (90.0,) * 5 + (gripper,)
+                if error:
+                    with self.assertRaisesRegex(ValueError, error):
+                        executor.scan_hold(request)
+                    blocked = executor.execute(MotionCommand("next-observe", "observe"))
+                    self.assertEqual(blocked.error_code, "stop_requested")
+                else:
+                    evidence = executor.scan_hold(request)
+                    self.assertEqual(evidence["after"]["angles_deg"], actuator.readback)
+                self.assertEqual(actuator.poses, [])
+
     def test_observe_moves_when_only_gripper_is_outside_tolerance(self):
         actuator = FakeActuator()
         actuator.readback = (90.0,) * 5 + (22.0,)

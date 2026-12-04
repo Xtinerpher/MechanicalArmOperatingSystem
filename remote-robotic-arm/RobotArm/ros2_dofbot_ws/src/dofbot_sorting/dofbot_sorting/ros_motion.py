@@ -18,7 +18,7 @@ from std_srvs.srv import Trigger
 from .arm_device import ArmLibActuator, DryRunActuator
 from .contracts import PointMm, motion_command_from_goal
 from .motion import KinematicsSolution, MotionConfig, MotionExecutor, _MotionFailure, _MotionUnknown
-from .scan_safety import ObservationHold, ScanProfile
+from .scan_safety import ScanProfile
 
 
 class RosKinematicsClient:
@@ -109,17 +109,17 @@ class MotionActionNode(Node):
             else:
                 raise ValueError("execution_mode must be dry-run or real")
             self.get_logger().info("execution_mode=" + mode)
+        if self.execution_mode != "real":
+            capture_profile = None
+        if capture_profile is not None and (
+            capture_profile.motion_sha256 != self.profile_sha256 or not isinstance(actuator, ArmLibActuator)
+        ):
+            raise ValueError("capture profile does not match the real motion configuration")
         self.display_publisher = self.create_publisher(String, "motion_display", 10)
-        self.motion_executor = MotionExecutor(kinematics, actuator, config, telemetry=self.publish_display)
-        if capture_profile is not None and self.execution_mode == "real":
-            if capture_profile.motion_sha256 != self.profile_sha256 or not isinstance(actuator, ArmLibActuator):
-                raise ValueError("capture profile does not match the real motion configuration")
-            tolerance = min(1.0, config.observation_tolerance_deg)
-            if capture_profile.pose_margin_deg >= tolerance:
-                raise ValueError("capture pose margin must be smaller than observation tolerance")
-            self.motion_executor.scan_guard = ObservationHold(
-                capture_profile, self.motion_executor._checked_target(
-                    config.observation_joints_deg, config.gripper_open_deg), tolerance)
+        self.motion_executor = MotionExecutor(
+            kinematics, actuator, config,
+            telemetry=self.publish_display, capture_profile=capture_profile,
+        )
         self.hold_service = self.create_service(ScanHold, "scan_hold", self.hold_scan)
         self._worker_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sorting-motion")
         self.motion_server = ActionServer(

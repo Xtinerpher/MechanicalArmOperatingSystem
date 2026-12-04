@@ -13,6 +13,7 @@ from time import monotonic_ns
 from typing import Callable, Mapping, Protocol, Sequence
 
 from .contracts import MotionAction, MotionCommand, MotionState, MotionStatus, PointMm
+from .scan_safety import ObservationHold, ScanProfile
 
 
 class KinematicsClient(Protocol):
@@ -142,7 +143,9 @@ class MotionExecutor:
         kinematics: KinematicsClient,
         actuator: Actuator,
         config: MotionConfig,
-        *, telemetry=None,
+        *,
+        telemetry=None,
+        capture_profile: ScanProfile | None = None,
     ) -> None:
         self.kinematics = kinematics
         self.actuator = actuator
@@ -150,6 +153,11 @@ class MotionExecutor:
         self._lock = Lock()
         self._io_lock = Lock()
         self.scan_guard = None
+        if capture_profile is not None:
+            target, tolerance = self._observation_pose()
+            if capture_profile.pose_margin_deg >= tolerance:
+                raise ValueError("capture pose margin must be smaller than observation tolerance")
+            self.scan_guard = ObservationHold(capture_profile, target, tolerance)
         self.queued_goals = set()
         self.telemetry = telemetry
         self._sample = None
@@ -367,18 +375,21 @@ class MotionExecutor:
             # Feedback is observational; it cannot change the safety result.
             return
 
+    def _observation_pose(self) -> tuple[tuple[int, ...], float]:
+        target = self._checked_target(
+            self.config.observation_joints_deg, self.config.gripper_open_deg,
+        )
+        return target, min(1.0, self.config.observation_tolerance_deg)
+
     def _observe(
         self,
         command_id: str,
         feedback: Callable[[MotionStatus], None] | None,
     ) -> str:
         actual = self._read_joints()
-        observe = self.config.observation_joints_deg
-        opened = self.config.gripper_open_deg
-        target = self._checked_target(observe, opened)
-        tolerance = min(1.0, self.config.observation_tolerance_deg)
+        target, tolerance = self._observation_pose()
         if any(abs(a - b) > tolerance for a, b in zip(actual, target)):
-            upright = self._checked_target((observe[0], 90, 90, 90, 90), opened)
+            upright = self._checked_target((target[0], 90, 90, 90, 90), target[5])
             self._pose(command_id, upright, 1000, "returning_to_observe", feedback)
             self._pose(command_id, target, 1000, "returning_to_observe", feedback,
                        tolerance=tolerance)
