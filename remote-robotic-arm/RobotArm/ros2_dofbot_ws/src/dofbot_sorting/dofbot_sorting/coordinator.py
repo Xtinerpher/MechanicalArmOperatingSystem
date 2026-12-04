@@ -106,11 +106,11 @@ class BatchCoordinator:
             if not isinstance(response, dict):
                 response = asdict(response)
             response = json.loads(json.dumps(response, allow_nan=False))
-            hold = response.pop("_observation_hold", None)
+            verification = response.pop("_capture_verification", None)
             with self.control.lock:
                 if not self.store.archive_scan(
                     batch_id, scan_id, response, self.image_root,
-                    evidence_check=(lambda metadata: validate_capture_evidence(metadata, hold))
+                    evidence_check=(lambda metadata: validate_capture_evidence(metadata, verification))
                     if self.require_capture_proof else None,
                 ):
                     return True

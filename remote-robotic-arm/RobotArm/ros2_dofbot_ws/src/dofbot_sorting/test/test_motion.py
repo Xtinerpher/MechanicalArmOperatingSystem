@@ -200,33 +200,26 @@ class MotionExecutorTests(unittest.TestCase):
         self.assertEqual(actuator.poses, [])
         self.assertEqual(actuator.reads, 1)
 
-    def test_observation_hold_checks_fixed_angles_and_exposure_interval(self):
+    def test_observation_hold_checks_fixed_angles_after_frame_read(self):
         config = replace(
             motion_config(), observation_joints_deg=(90.4,) * 5,
             gripper_open_deg=20.4, observation_tolerance_deg=0.75,
         )
-        profile = SimpleNamespace(
-            pose_margin_deg=0.25, max_pose_gap_ns=100, digest="measured-profile",
-        )
         cases = (
-            ("within measured bounds", 20.5, 110, None),
-            ("insufficient margin at gripper", 20.6, 110, "pose margin"),
-            ("same angles after the measured gap", 19.5, 111, "measured gap"),
+            ("within the fixed tolerance", 20.75, 60, None),
+            ("gripper outside the fixed tolerance", 20.8, 60, "pose tolerance"),
+            ("readback began before the frame was read", 19.5, 49, "scan interval"),
         )
-        for name, gripper, after_end, error in cases:
+        for name, gripper, after_start, error in cases:
             with (
                 self.subTest(name=name),
                 patch("dofbot_sorting.scan_safety.boot_id", return_value="boot"),
-                patch("dofbot_sorting.motion.monotonic_ns", side_effect=(10, 20, 60, after_end)),
-                patch(
-                    "dofbot_sorting.scan_safety.monotonic_ns",
-                    side_effect=(30, 31, 55, 56, after_end + 1, after_end + 2),
-                ),
+                patch("dofbot_sorting.motion.monotonic_ns", side_effect=(10, 20, after_start, 63)),
+                patch("dofbot_sorting.scan_safety.monotonic_ns",
+                      side_effect=(30, 55, 56, 65, 66)),
             ):
                 actuator = FakeActuator(readback=(90.0,) * 5 + (19.5,))
-                executor = MotionExecutor(
-                    FakeKinematics(), actuator, config, capture_profile=profile,
-                )
+                executor = MotionExecutor(FakeKinematics(), actuator, config, guard_scans=True)
                 result = executor.execute(MotionCommand("observe", "observe"))
                 self.assertEqual(result.state, "completed")
                 request = SimpleNamespace(
@@ -234,9 +227,7 @@ class MotionExecutorTests(unittest.TestCase):
                     observe_command_id="observe", deadline_ns=200,
                 )
                 request.hold_id = executor.scan_hold(request)["hold_id"]
-                request.operation = "verify"
-                request.stream_id, request.frame_sequence = "stream", 1
-                request.exposure_start_ns, request.exposure_end_ns = 40, 50
+                request.operation, request.frame_read_ns = "verify", 50
                 actuator.readback = (90.0,) * 5 + (gripper,)
                 if error:
                     with self.assertRaisesRegex(ValueError, error):

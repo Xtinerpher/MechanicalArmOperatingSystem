@@ -18,7 +18,7 @@ from std_srvs.srv import Trigger
 from .arm_device import ArmLibActuator, DryRunActuator
 from .contracts import PointMm, motion_command_from_goal
 from .motion import KinematicsSolution, MotionConfig, MotionExecutor, _MotionFailure, _MotionUnknown
-from .scan_safety import ScanProfile
+from .scan_safety import CAPTURE_POLICY
 
 
 class RosKinematicsClient:
@@ -78,7 +78,6 @@ class MotionActionNode(Node):
         namespace="sorting",
         profile_path=None,
         execution_mode="dry-run",
-        capture_profile=None,
     ):
         super().__init__("sorting_motion", context=context, namespace=namespace)
         self._motion_group = ReentrantCallbackGroup()
@@ -109,16 +108,10 @@ class MotionActionNode(Node):
             else:
                 raise ValueError("execution_mode must be dry-run or real")
             self.get_logger().info("execution_mode=" + mode)
-        if self.execution_mode != "real":
-            capture_profile = None
-        if capture_profile is not None and (
-            capture_profile.motion_sha256 != self.profile_sha256 or not isinstance(actuator, ArmLibActuator)
-        ):
-            raise ValueError("capture profile does not match the real motion configuration")
         self.display_publisher = self.create_publisher(String, "motion_display", 10)
         self.motion_executor = MotionExecutor(
             kinematics, actuator, config,
-            telemetry=self.publish_display, capture_profile=capture_profile,
+            telemetry=self.publish_display, guard_scans=self.execution_mode == "real",
         )
         self.hold_service = self.create_service(ScanHold, "scan_hold", self.hold_scan)
         self._worker_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sorting-motion")
@@ -143,9 +136,10 @@ class MotionActionNode(Node):
             executor = self.motion_executor
             executor.motion_readback()
             response.success = bool(self.profile_sha256)
-            guard = executor.scan_guard
-            response.message = json.dumps({"mode": self.execution_mode, "motion_sha256": self.profile_sha256,
-                                           "capture_sha256": guard.profile.digest if guard else ""})
+            response.message = json.dumps({
+                "mode": self.execution_mode, "motion_sha256": self.profile_sha256,
+                "capture_policy": CAPTURE_POLICY if executor.scan_guard is not None else "",
+            })
         except Exception:
             response.success = False
             response.message = "motion readback/configuration unavailable"
@@ -263,15 +257,12 @@ def main(args=None):
     parser = argparse.ArgumentParser(description="Explicit profile; dry-run by default")
     parser.add_argument("--config", required=True)
     parser.add_argument("--mode", choices=("dry-run", "real"), default="dry-run")
-    parser.add_argument("--capture-profile", help="measured exposure and observation hold profile")
     options = parser.parse_args(remove_ros_args(args=args)[1:])
     rclpy.init(args=args)
     node = None
     executor = None
     try:
-        capture_profile = ScanProfile.load(options.capture_profile) if options.capture_profile else None
-        node = MotionActionNode(profile_path=options.config, execution_mode=options.mode,
-                                capture_profile=capture_profile)
+        node = MotionActionNode(profile_path=options.config, execution_mode=options.mode)
         from rclpy.executors import MultiThreadedExecutor
         executor = MultiThreadedExecutor(num_threads=3)
         executor.add_node(node)

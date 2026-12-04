@@ -4,8 +4,11 @@ from dataclasses import asdict
 import json
 from pathlib import Path
 import sqlite3
+import struct
+import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -19,12 +22,14 @@ except ImportError:
 
 from dofbot_sorting.arm_device import DryRunActuator
 from dofbot_sorting.backend_contracts import Control, utc_now
+from dofbot_sorting.camera_stream import CameraStream, VerifiedCapture
 from dofbot_sorting.control import CoordinatorControl
 from dofbot_sorting.coordinator import BatchCoordinator
 from dofbot_sorting.contracts import MotionStatus
 from dofbot_sorting.images import FileImageStore
 from dofbot_sorting.localization import Localizer
 from dofbot_sorting.motion import MotionConfig, MotionExecutor, KinematicsSolution
+from dofbot_sorting.ros_coordinator import RosTransport
 from dofbot_sorting.storage import Queries, Store, initialize_database
 from dofbot_sorting.vision import VisionScanner
 from dofbot_sorting.vision_config import VisionConfig
@@ -172,6 +177,126 @@ class CoordinatorTests(unittest.TestCase):
                 ).fetchone()[0],
                 8,
             )
+
+    def _run_guarded_scan(self, frames, *, drift=False, timed_out=False, mismatch=False):
+        transport = self.transport
+        events = []
+        with patch("dofbot_sorting.scan_safety.boot_id", return_value="test-boot"):
+            transport.executor = MotionExecutor(
+                transport, transport.actuator, transport.executor.config, guard_scans=True,
+            )
+        read_joints = transport.actuator.read_joints
+
+        def read():
+            events.append("readback")
+            return read_joints()
+
+        transport.actuator.read_joints = read
+
+        def hold(operation, *, timeout_sec, **fields):
+            fields.setdefault("hold_id", "")
+            request = SimpleNamespace(operation=operation, **fields)
+            evidence = transport.executor.scan_hold(request)
+            if mismatch and operation == "finish":
+                evidence = dict(evidence, pose_check=None)
+            return json.loads(json.dumps(evidence))
+
+        def scan(request, *, timeout_sec):
+            return transport.scanner.scan(request.batch_id, request.scan_id)
+
+        wire = SimpleNamespace(
+            client=SimpleNamespace(hold=hold, scan=scan), real=True, origin="test-boot", scan_timeout=15,
+        )
+        transport.scan = lambda *a, **kw: RosTransport.scan(wire, *a, **kw)
+        stream = CameraStream("helper", "/dev/video0", "mjpg", transport.config.raw_size)
+        with patch("dofbot_sorting.camera_stream.boot_id", return_value="test-boot"):
+            transport.scanner.verified_capture = VerifiedCapture(stream, wire.client, transport.config, 80)
+        original_inference = transport.scanner.inference
+
+        def inference(tensor):
+            events.append("inference")
+            return original_inference(tensor)
+
+        transport.scanner.inference = inference
+        frames = iter(frames)
+
+        def read_frame(command, *, capture_output, timeout):
+            self.assertTrue(stream.paused)
+            self.assertEqual(command[-1], "--one-frame")
+            self.assertGreater(timeout, 0)
+            events.append("reopen")
+            if timed_out:
+                raise subprocess.TimeoutExpired(command, timeout)
+            pixels = next(frames)
+            if drift:
+                transport.actuator.gripper += 2
+            encoded, data = cv2.imencode(".jpg", pixels)
+            self.assertTrue(encoded)
+            return SimpleNamespace(returncode=0, stdout=struct.pack("=QIII", 0, 0, 0, data.size)
+                                   + data.tobytes(), stderr=b"")
+
+        self.coordinator.require_capture_proof = True
+        self.start(("red", "green"))
+        with (
+            patch.dict(sys.modules, {"dofbot_info.srv": SimpleNamespace(Scan=SimpleNamespace(Request=SimpleNamespace))}),
+            patch("dofbot_sorting.camera_stream.subprocess.run", side_effect=read_frame),
+        ):
+            self.coordinator.step()
+        self.assertFalse(stream.paused)
+        with self.store.connection() as conn:
+            row = conn.execute("SELECT status, reason, metadata_json FROM scans").fetchone()
+        return events, row
+
+    def test_real_scan_reopens_on_blur_and_verifies_pose_before_using_clear_frame(self):
+        blurred = np.zeros((480, 640, 3), np.uint8)
+        clear = blurred.copy()
+        clear[:, ::8] = 255
+        events, row = self._run_guarded_scan([blurred, blurred, blurred, clear])
+        self.assertEqual(events[:7], ["readback", "reopen", "reopen", "reopen", "reopen", "readback", "inference"])
+        self.assertEqual(row["status"], "OK")
+        evidence = json.loads(row["metadata_json"])["capture_evidence"]
+        self.assertEqual([attempt["number"] for attempt in evidence["attempts"]], [1, 2, 3, 4])
+        self.assertLess(evidence["attempts"][2]["sharpness"], evidence["sharpness_min"])
+        self.assertGreaterEqual(evidence["attempts"][3]["sharpness"], evidence["sharpness_min"])
+        self.assertEqual([command.action for command in self.transport.commands], ["observe", "sort"])
+
+    def test_real_scan_blur_exhaustion_stops_the_batch(self):
+        blurred = np.zeros((480, 640, 3), np.uint8)
+        events, row = self._run_guarded_scan([blurred] * 4)
+        self.assertEqual(events, ["readback"] + ["reopen"] * 4)
+        self.assertEqual(row["status"], "CAPTURE_ERROR")
+        self.assertIn("too blurred", row["reason"])
+        self._assert_no_sort_after_failed_capture()
+
+    def test_real_scan_camera_timeout_stops_the_batch(self):
+        events, row = self._run_guarded_scan([], timed_out=True)
+        self.assertEqual(events, ["readback", "reopen"])
+        self.assertEqual(row["status"], "CAPTURE_ERROR")
+        self.assertIn("camera capture timed out", row["reason"])
+        self._assert_no_sort_after_failed_capture()
+
+    def test_real_scan_post_capture_pose_mismatch_stops_the_batch(self):
+        clear = np.zeros((480, 640, 3), np.uint8)
+        clear[:, ::8] = 255
+        events, row = self._run_guarded_scan([clear], drift=True)
+        self.assertEqual(events, ["readback", "reopen", "readback"])
+        self.assertEqual(row["status"], "CAPTURE_ERROR")
+        self.assertIn("outside the observation pose tolerance", row["reason"])
+        self._assert_no_sort_after_failed_capture()
+
+    def test_real_scan_without_motion_side_evidence_cannot_reach_sort(self):
+        clear = np.zeros((480, 640, 3), np.uint8)
+        clear[:, ::8] = 255
+        events, row = self._run_guarded_scan([clear], mismatch=True)
+        self.assertEqual(events, ["readback", "reopen", "readback", "inference"])
+        self.assertEqual(row["status"], "IMAGE_SAVE_ERROR")
+        self._assert_no_sort_after_failed_capture()
+
+    def _assert_no_sort_after_failed_capture(self):
+        self.assertEqual(self.queries.batch(self.batch_id)["state"], "needs_review")
+        self.coordinator.step()
+        self.assertEqual([command.action for command in self.transport.commands], ["observe"])
+        self.assertEqual(self.transport.actuator.commands, [])
 
     def test_missing_color_is_rechecked_once_then_skipped_with_stable_target(self):
         self.transport.colors = []

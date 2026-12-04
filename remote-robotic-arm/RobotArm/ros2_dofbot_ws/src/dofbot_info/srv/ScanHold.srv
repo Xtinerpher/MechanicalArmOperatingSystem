@@ -4,11 +4,8 @@ string batch_id
 string scan_id
 string observe_command_id
 string hold_id
-string stream_id
-uint64 frame_sequence
 uint64 deadline_ns
-uint64 exposure_start_ns
-uint64 exposure_end_ns
+uint64 frame_read_ns
 ---
 bool accepted
 string reason

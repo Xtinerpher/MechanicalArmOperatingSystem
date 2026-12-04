@@ -82,7 +82,7 @@ export PYTHONPATH="$PWD/remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_so
 
 ## 当前现场配置要求
 
-工作台真实批次的单相机预览、内部观察位保持服务、采集配置和启动命令见 [工作台现场试用](workbench-atlas.md)。
+工作台真实批次的单相机预览、重新取像、前后舵机回读和启动命令见 [工作台现场试用](workbench-atlas.md)。
 
 `config/local-source.json` 仅为 `source_snapshot`，记录压缩包历史参数，不能作为真实启动配置。不得将它改个 kind 就称为已标定。
 

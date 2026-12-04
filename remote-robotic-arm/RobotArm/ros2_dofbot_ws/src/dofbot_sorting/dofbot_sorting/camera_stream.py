@@ -1,5 +1,6 @@
-"""Read one continuous V4L2 stream and select frames by exposure evidence."""
+"""Own one V4L2 camera, pausing preview while formal scans reopen it."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import struct
@@ -13,29 +14,24 @@ from .scan_safety import boot_id
 
 
 _HEADER = struct.Struct("=QIII")
-_TIMESTAMP_MASK = 0xE000
-_TIMESTAMP_MONOTONIC = 0x2000
-_SOURCE_MASK = 0x70000
-_SOURCES = {"eof": 0, "soe": 0x10000}
+_CAPTURE_TIMEOUT_NS = 10_000_000_000
+_MAX_ATTEMPTS = 4
+
+
+def _remaining(deadline_ns):
+    remaining = (deadline_ns - monotonic_ns()) / 1e9
+    if remaining <= 0:
+        raise TimeoutError("formal capture and post-capture readback timed out")
+    return remaining
 
 
 @dataclass(frozen=True)
 class Frame:
     stream_id: str
-    timestamp_ns: int
-    flags: int
     sequence: int
     payload: bytes
     received_ns: int
     received_utc_ns: int
-
-    def exposure(self, profile):
-        if (self.flags & _TIMESTAMP_MASK != _TIMESTAMP_MONOTONIC or
-                self.flags & _SOURCE_MASK != _SOURCES[profile.timestamp_source] or
-                not 0 < self.timestamp_ns <= self.received_ns):
-            raise ValueError("camera did not provide the verified monotonic timestamp source")
-        return (self.timestamp_ns - profile.exposure_before_ns,
-                self.timestamp_ns + profile.exposure_after_ns)
 
 
 class CameraStream:
@@ -45,6 +41,7 @@ class CameraStream:
         self.command = [str(helper), device, *map(str, raw_size), pixel_format]
         self.condition = Condition()
         self.stopped = Event()
+        self.paused = False
         self.latest = None
         self.process = None
         self.thread = Thread(target=self._run, name="sorting-v4l2", daemon=True)
@@ -55,10 +52,29 @@ class CameraStream:
     def close(self):
         self.stopped.set()
         with self.condition:
-            if self.process is not None and self.process.poll() is None:
-                self.process.kill()
+            self._stop_preview()
             self.condition.notify_all()
         self.thread.join(timeout=3)
+
+    def _stop_preview(self):
+        if self.process is not None and self.process.poll() is None:
+            self.process.kill()
+
+    @contextmanager
+    def pause(self, deadline_ns):
+        try:
+            with self.condition:
+                self.paused = True
+                self.latest = None
+                self._stop_preview()
+                while self.process is not None:
+                    self.condition.wait(_remaining(deadline_ns))
+            _remaining(deadline_ns)
+            yield
+        finally:
+            with self.condition:
+                self.paused = False
+                self.condition.notify_all()
 
     def _run(self):
         while not self.stopped.is_set():
@@ -66,6 +82,7 @@ class CameraStream:
             process = None
             try:
                 with self.condition:
+                    self.condition.wait_for(lambda: not self.paused or self.stopped.is_set())
                     if self.stopped.is_set():
                         return
                     process = subprocess.Popen(self.command, stdout=subprocess.PIPE)
@@ -75,16 +92,17 @@ class CameraStream:
                         packed = output.read(_HEADER.size)
                         if len(packed) != _HEADER.size:
                             break
-                        timestamp, flags, sequence, size = _HEADER.unpack(packed)
-                        if not 0 < size <= self.raw_size[0] * self.raw_size[1] * 4:
+                        _, _, sequence, size = _HEADER.unpack(packed)
+                        if not self._valid_size(size):
                             break
                         payload = output.read(size)
                         if len(payload) != size:
                             break
-                        frame = Frame(stream_id, timestamp, flags, sequence, payload, monotonic_ns(), time_ns())
+                        frame = Frame(stream_id, sequence, payload, monotonic_ns(), time_ns())
                         with self.condition:
+                            if self.paused:
+                                break
                             self.latest = frame
-                            self.condition.notify_all()
             except OSError:
                 pass
             finally:
@@ -97,6 +115,9 @@ class CameraStream:
                     self.condition.notify_all()
             self.stopped.wait(1)
 
+    def _valid_size(self, size):
+        return 0 < size <= self.raw_size[0] * self.raw_size[1] * 4
+
     def fresh(self):
         with self.condition:
             frame = self.latest
@@ -104,23 +125,15 @@ class CameraStream:
                 raise ValueError("camera frame unavailable")
             return frame
 
-    def next_frame(self, previous, deadline_ns):
-        with self.condition:
-            while not self.stopped.is_set():
-                remaining = (deadline_ns - monotonic_ns()) / 1e9
-                if remaining <= 0:
-                    break
-                current = self.latest
-                if current is not None and current is not previous:
-                    return current
-                self.condition.wait(remaining)
-        raise TimeoutError("timed out waiting for a fresh camera frame")
-
     def image(self, frame):
+        return self._decode(frame.payload)
+
+    def _decode(self, payload):
         import cv2
         import numpy as np
+
         width, height = self.raw_size
-        data = np.frombuffer(frame.payload, dtype=np.uint8)
+        data = np.frombuffer(payload, dtype=np.uint8)
         if self.pixel_format == "mjpg":
             image = cv2.imdecode(data, cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
         else:
@@ -131,76 +144,70 @@ class CameraStream:
     def latest_image(self):
         return self.image(self.fresh())
 
+    def capture_frame(self, deadline_ns):
+        try:
+            result = subprocess.run(
+                [*self.command, "--one-frame"], capture_output=True, timeout=_remaining(deadline_ns),
+            )
+        except subprocess.TimeoutExpired as error:
+            raise TimeoutError("formal camera capture timed out") from error
+        if result.returncode:
+            detail = result.stderr.decode(errors="replace").strip()
+            raise OSError(f"formal camera capture failed: {detail or result.returncode}")
+        if len(result.stdout) < _HEADER.size:
+            raise OSError("camera returned an incomplete frame header")
+        _, _, _, size = _HEADER.unpack_from(result.stdout)
+        payload = result.stdout[_HEADER.size:]
+        if not self._valid_size(size) or len(payload) != size:
+            raise OSError("camera did not return exactly one complete frame")
+        return self._decode(payload)
+
 
 class VerifiedCapture:
-    def __init__(self, stream, client, config, profile):
+    """Reopen for each candidate and verify pose only after finding a clear frame."""
+
+    def __init__(self, stream, client, config, sharpness_min):
         self.stream = stream
         self.client = client
         self.config = config
-        self.profile = profile
+        self.sharpness_min = sharpness_min
         self.origin = boot_id()
 
     def __call__(self, batch_id, scan_id, requested_ns, evidence):
         import cv2
 
-        deadline = requested_ns + int(self.profile.capture_timeout_s * 1e9)
+        deadline = requested_ns + _CAPTURE_TIMEOUT_NS
         ids = {"batch_id": batch_id, "scan_id": scan_id}
-
-        def call(operation, **data):
-            remaining = (deadline - monotonic_ns()) / 1e9
-            if remaining <= 0:
-                raise TimeoutError("formal capture budget exhausted")
-            return self.client.hold(operation=operation, timeout_sec=remaining, **ids, **data)
-
-        hold = call("get")
-        if (hold["boot_id"] != self.origin or hold["profile_sha256"] != self.profile.digest or
-                hold["batch_id"] != batch_id or hold["scan_id"] != scan_id):
-            raise ValueError("observation hold identity or capture profile mismatch")
+        hold = self.client.hold(operation="get", timeout_sec=_remaining(deadline), **ids)
+        if (hold["boot_id"] != self.origin or hold["batch_id"] != batch_id or hold["scan_id"] != scan_id
+                or not hold["confirmed_ns"] < requested_ns):
+            raise ValueError("observation hold does not match this scan")
         deadline = min(deadline, hold["deadline_ns"])
-        boundary = max(hold["confirmed_ns"], requested_ns)
-        previous = None
-        source = None
         attempts = []
-        evidence.update(observation_hold=hold, requested_ns=requested_ns, rejected_frames=attempts)
-        for _ in range(3):
-            while True:
-                frame = self.stream.next_frame(previous, deadline)
-                previous = frame
-                if source is not None and frame.stream_id != source:
-                    raise ValueError("camera restarted during formal capture")
-                source = frame.stream_id
-                earliest, latest = frame.exposure(self.profile)
-                if earliest > boundary:
-                    boundary = earliest
-                    break
-                evidence["last_old_frame"] = {
-                    "stream_id": source, "frame_sequence": frame.sequence,
-                    "exposure_start_ns": earliest, "exposure_end_ns": latest,
-                }
-            if latest >= deadline:
-                raise TimeoutError("entire exposure cannot fit within the capture deadline")
-            if latest >= monotonic_ns():
-                self.stream.stopped.wait((latest - monotonic_ns() + 1) / 1e9)
-            proof = call("verify", hold_id=hold["hold_id"], stream_id=source,
-                         frame_sequence=frame.sequence, exposure_start_ns=earliest, exposure_end_ns=latest)
-            if (proof["hold_id"] != hold["hold_id"] or proof["stream_id"] != source or
-                    proof["frame_sequence"] != frame.sequence or proof["exposure_start_ns"] != earliest or
-                    proof["exposure_end_ns"] != latest):
-                raise ValueError("frame and observation evidence differ")
-            image = self.stream.image(frame)
-            area = rectify_image(image, self.config.raw_to_image, self.config.calibration.image_size)
-            gray = cv2.cvtColor(area, cv2.COLOR_BGR2GRAY)
-            sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
-            if monotonic_ns() >= deadline:
-                raise TimeoutError("formal capture budget exhausted")
-            proof.update(requested_ns=requested_ns, sharpness=sharpness,
-                         sharpness_min=self.profile.sharpness_min,
-                         timestamp_source=self.profile.timestamp_source, timestamp_ns=frame.timestamp_ns)
-            if sharpness >= self.profile.sharpness_min:
-                evidence["selected_frame"] = proof
-                captured_ns = frame.received_utc_ns + earliest - frame.received_ns
-                return image, datetime.fromtimestamp(captured_ns / 1e9, timezone.utc).isoformat()
-            attempts.append({"frame_sequence": frame.sequence, "stream_id": source,
-                             "exposure_start_ns": earliest, "exposure_end_ns": latest,
-                             "sharpness": sharpness, "reason": "frame too blurred"})
-        raise ValueError("three verified frames were too blurred")
+        evidence.update(observation_hold=hold, requested_ns=requested_ns,
+                        attempts=attempts, sharpness_min=self.sharpness_min)
+        with self.stream.pause(deadline):
+            for number in range(1, _MAX_ATTEMPTS + 1):
+                attempt = {"number": number}
+                attempts.append(attempt)
+                image = self.stream.capture_frame(deadline)
+                frame_read_ns = monotonic_ns()
+                captured_at = datetime.now(timezone.utc).isoformat()
+                area = rectify_image(image, self.config.raw_to_image, self.config.calibration.image_size)
+                gray = cv2.cvtColor(area, cv2.COLOR_BGR2GRAY)
+                sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+                _remaining(deadline)
+                attempt.update(frame_read_ns=frame_read_ns, sharpness=sharpness)
+                if sharpness < self.sharpness_min:
+                    attempt["reason"] = "frame too blurred"
+                    continue
+                proof = self.client.hold(
+                    operation="verify", hold_id=hold["hold_id"], frame_read_ns=frame_read_ns,
+                    timeout_sec=_remaining(deadline), **ids,
+                )
+                _remaining(deadline)
+                if proof["hold_id"] != hold["hold_id"] or proof["frame_read_ns"] != frame_read_ns:
+                    raise ValueError("post-capture readback does not match the selected frame")
+                evidence["selected_frame"] = {"pose_check": proof, "sharpness": sharpness}
+                return image, captured_at
+        raise ValueError("all four new frames were too blurred")

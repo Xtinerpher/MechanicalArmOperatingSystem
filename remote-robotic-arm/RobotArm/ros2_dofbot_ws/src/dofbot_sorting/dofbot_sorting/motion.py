@@ -13,7 +13,7 @@ from time import monotonic_ns
 from typing import Callable, Mapping, Protocol, Sequence
 
 from .contracts import MotionAction, MotionCommand, MotionState, MotionStatus, PointMm
-from .scan_safety import ObservationHold, ScanProfile
+from .scan_safety import ObservationHold
 
 
 class KinematicsClient(Protocol):
@@ -145,7 +145,7 @@ class MotionExecutor:
         config: MotionConfig,
         *,
         telemetry=None,
-        capture_profile: ScanProfile | None = None,
+        guard_scans: bool = False,
     ) -> None:
         self.kinematics = kinematics
         self.actuator = actuator
@@ -153,11 +153,8 @@ class MotionExecutor:
         self._lock = Lock()
         self._io_lock = Lock()
         self.scan_guard = None
-        if capture_profile is not None:
-            target, tolerance = self._observation_pose()
-            if capture_profile.pose_margin_deg >= tolerance:
-                raise ValueError("capture pose margin must be smaller than observation tolerance")
-            self.scan_guard = ObservationHold(capture_profile, target, tolerance)
+        if guard_scans:
+            self.scan_guard = ObservationHold(*self._observation_pose())
         self.queued_goals = set()
         self.telemetry = telemetry
         self._sample = None
@@ -190,7 +187,7 @@ class MotionExecutor:
                 return guard.get(request).copy()
             if request.operation != "verify":
                 raise ValueError("unsupported observation hold operation")
-            guard.frame(request)
+            guard.check_frame(request)
         try:
             sample = self._read_sample()
             with self._lock:

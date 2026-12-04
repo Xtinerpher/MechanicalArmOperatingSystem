@@ -4,6 +4,8 @@ import argparse
 from contextlib import nullcontext
 from dataclasses import asdict
 import json
+import math
+from pathlib import Path
 import time
 
 import rclpy
@@ -17,7 +19,7 @@ from dofbot_info.srv import Scan
 
 from .camera_stream import CameraStream, VerifiedCapture
 from .images import FileImageStore
-from .scan_safety import ScanProfile
+from .scan_safety import CAPTURE_POLICY
 from .vision import VisionScanner
 from .vision_config import VisionConfig
 from .vision_devices import OmModel, OpenCVCamera
@@ -78,7 +80,7 @@ class VisionNode(Node):
             if self._stream is not None:
                 if not isinstance(capture, VerifiedCapture):
                     raise ValueError("camera is in read-only preview mode")
-                self._stream.fresh().exposure(capture.profile)
+                self._stream.fresh()
             if self._last_check is None or time.monotonic() - self._last_check[0] > 2:
                 config = self.scanner.config
                 image = self.scanner.camera()
@@ -90,7 +92,7 @@ class VisionNode(Node):
             response.success = True
             response.message = json.dumps({"checked_at": self._last_check[1],
                 "config_sha256": self.scanner.config.sha256, "model_version": self.scanner.model_version,
-                "capture_sha256": capture.profile.digest if isinstance(capture, VerifiedCapture) else ""})
+                "capture_policy": CAPTURE_POLICY if isinstance(capture, VerifiedCapture) else ""})
         except Exception:
             self._last_check = None
             response.success = False
@@ -116,8 +118,11 @@ def main(args=None):
     parser.add_argument("--image-root", required=True)
     parser.add_argument("--camera", type=int, default=0)
     parser.add_argument("--device-id", type=int, default=0)
-    parser.add_argument("--capture-profile", help="measured exposure and observation hold profile")
+    parser.add_argument("--mode", choices=("dry-run", "real"), default="dry-run")
     parser.add_argument("--v4l2-helper", help="path to the compiled V4L2 reader")
+    parser.add_argument("--camera-device", help="camera device path, defaults to /dev/videoN")
+    parser.add_argument("--sharpness-min", type=float, default=80.0,
+                        help="minimum Laplacian variance in the calibrated work area")
     parser.add_argument("--preview-only", action="store_true", help="display only, no official scans")
     parser.add_argument("--preview-format", choices=("mjpg", "yuyv"), default="mjpg")
     options = parser.parse_args(remove_ros_args(args=args)[1:])
@@ -128,14 +133,18 @@ def main(args=None):
             raise ValueError("camera scans require measured site calibration; synthetic config is offline only")
         if not options.preview_only and not options.model:
             raise ValueError("--model is required for formal inference")
-        profile = ScanProfile.load(options.capture_profile) if options.capture_profile else None
-        if bool(profile or options.preview_only) != bool(options.v4l2_helper) or (profile and options.preview_only):
-            raise ValueError("--v4l2-helper requires either --capture-profile or --preview-only")
-        if profile is not None and config.sha256 != profile.vision_sha256:
-            raise ValueError("capture profile does not match current vision calibration")
+        real = options.mode == "real"
+        if real and options.preview_only:
+            raise ValueError("real capture and --preview-only cannot be combined")
+        if (real or options.preview_only) != bool(options.v4l2_helper):
+            raise ValueError("real capture and preview-only mode require --v4l2-helper")
+        if not math.isfinite(options.sharpness_min) or options.sharpness_min <= 0:
+            raise ValueError("--sharpness-min must be finite and positive")
         if options.v4l2_helper:
-            from pathlib import Path
             helper = Path(options.v4l2_helper).resolve(strict=True)
+            device = options.camera_device or f"/dev/video{options.camera}"
+            if not device.startswith("/dev/"):
+                raise ValueError("--camera-device must be an absolute path under /dev")
         model = None if options.preview_only else OmModel(options.model, config.model_size, options.device_id)
     except (KeyError, TypeError, ValueError, OSError) as error:
         parser.error(str(error))
@@ -148,15 +157,13 @@ def main(args=None):
             capture = None
             camera = OpenCVCamera(options.camera, config.raw_size)
             if options.v4l2_helper:
-                device = profile.device if profile else f"/dev/video{options.camera}"
-                pixel_format = profile.pixel_format if profile else options.preview_format
-                stream = CameraStream(helper, device, pixel_format, config.raw_size)
+                stream = CameraStream(helper, device, options.preview_format, config.raw_size)
                 stream.start()
                 camera = stream.latest_image
-            if profile is not None:
+            if real:
                 from .ros_client import SortingClient
                 hold_client = SortingClient()
-                capture = VerifiedCapture(stream, hold_client, config, profile)
+                capture = VerifiedCapture(stream, hold_client, config, options.sharpness_min)
             elif options.preview_only:
                 def capture(*_):
                     raise ValueError("camera is running in read-only preview mode")

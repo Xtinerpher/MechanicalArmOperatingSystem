@@ -1,4 +1,4 @@
-/* Linux V4L2 buffer reader. One process owns the camera for preview and scans. */
+/* Linux V4L2 reader for continuous previews or a single freshly opened frame. */
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/videodev2.h>
@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -35,8 +36,9 @@ static uint32_t dimension(const char *raw) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 5) {
-        fputs("Usage: sorting-v4l2 DEVICE WIDTH HEIGHT mjpg|yuyv\n", stderr);
+    int one_frame = argc == 6 && strcmp(argv[5], "--one-frame") == 0;
+    if (argc != 5 && !one_frame) {
+        fputs("Usage: sorting-v4l2 DEVICE WIDTH HEIGHT mjpg|yuyv [--one-frame]\n", stderr);
         return EXIT_FAILURE;
     }
     int fd = open(argv[1], O_RDWR | O_CLOEXEC | O_NONBLOCK);
@@ -109,6 +111,11 @@ int main(int argc, char **argv) {
                 fwrite(buffers[buffer.index], 1, buffer.bytesused, stdout) != buffer.bytesused ||
                 fflush(stdout) != 0)
                 return EXIT_FAILURE;
+            if (one_frame) {
+                control(fd, VIDIOC_STREAMOFF, &type, "stop camera");
+                close(fd);
+                return EXIT_SUCCESS;
+            }
         }
         control(fd, VIDIOC_QBUF, &buffer, "return camera buffer");
     }
