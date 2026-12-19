@@ -8,6 +8,7 @@ those dependencies are adapted at the boundary by the ROS node.
 from contextlib import contextmanager
 from dataclasses import dataclass
 import math
+import time
 from threading import Lock
 from time import monotonic_ns
 from typing import Callable, Mapping, Protocol, Sequence
@@ -164,10 +165,14 @@ class MotionExecutor:
         self._active_command_id: str | None = None
         self._phase = ""
         self.execution_count = 0
+        self.inspection = None
+        self.stop_generation = 0
+        self.report = lambda *args, **kwargs: None
 
     def request_stop(self) -> None:
         """Prevent later goals from selecting a new device sequence."""
         with self._lock:
+            self.stop_generation += 1
             self._stop_requested = True
             if self.scan_guard is not None:
                 self.scan_guard.observation = None
@@ -205,6 +210,44 @@ class MotionExecutor:
                 raise ValueError("motion busy or review gate latched")
             return self._read_sample()
 
+    def service_pose(self, action, ticket):
+        """Reserve the same device as a normal motion, even while review is latched."""
+        with self._lock:
+            if (not ticket or action not in ('inspect', 'recover') or self._active_command_id
+                    or self.queued_goals or not self.scan_guard or self.scan_guard.active):
+                raise ValueError('设备忙或请求无效')
+            prior, self.inspection = self.inspection, None
+            generation = self.stop_generation
+            if action == 'recover' and (not prior or prior[0] != ticket or
+                    time.monotonic() > prior[1] or prior[3] != generation):
+                raise ValueError('请重新检测设备')
+            self._active_command_id = ticket
+            self.scan_guard.observation = None
+        try:
+            actual = self._read_joints()
+            target, tolerance = self._observation_pose()
+            if action == 'inspect':
+                self.inspection = (ticket, time.monotonic() + 30, actual, generation)
+                return actual
+            if (abs(actual[5] - target[5]) > tolerance or
+                    any(abs(x-y) > tolerance for x,y in zip(actual, prior[2]))):
+                raise ValueError('夹爪未打开或姿态已变化，请现场检查')
+            if generation != self.stop_generation:
+                raise ValueError('已停止')
+            self._observe(ticket, None, initial=actual, generation=generation)
+            with self._lock:
+                if generation != self.stop_generation:
+                    raise ValueError('已停止')
+                self._stop_requested = False
+                self.scan_guard.observation = None
+            return self._sample['angles_deg']
+        except Exception:
+            self._latch_review()
+            raise
+        finally:
+            with self._lock:
+                self._active_command_id = None
+
     def status(self, command_id: str) -> MotionStatus | None:
         """Return the authoritative status retained for a command id."""
         with self._lock:
@@ -241,6 +284,7 @@ class MotionExecutor:
             if self.scan_guard is not None:
                 busy = busy or self.scan_guard.active is not None
             if not stopped and not busy:
+                self.inspection = None
                 self._active_command_id = command.command_id
                 self._phase = ""
                 self._display = None
@@ -382,12 +426,15 @@ class MotionExecutor:
         self,
         command_id: str,
         feedback: Callable[[MotionStatus], None] | None,
+        *, initial=None, generation=None,
     ) -> str:
-        actual = self._read_joints()
+        actual = self._read_joints() if initial is None else initial
         target, tolerance = self._observation_pose()
         if any(abs(a - b) > tolerance for a, b in zip(actual, target)):
             upright = self._checked_target((target[0], 90, 90, 90, 90), target[5])
             self._pose(command_id, upright, 1000, "returning_to_observe", feedback)
+            if generation is not None and generation != self.stop_generation:
+                raise ValueError("已停止")
             self._pose(command_id, target, 1000, "returning_to_observe", feedback,
                        tolerance=tolerance)
         with self._lock:
@@ -418,20 +465,22 @@ class MotionExecutor:
         grip = self._check_solution(solution)
         drop = self.config.bin_joints_deg[command.bin_id]
         observe = self.config.observation_joints_deg
-        upright = lambda pose: (pose[0], 90.0, 90.0, 90.0, 90.0)
+        def carry(pose):
+            return (pose[0], 80.0, 60.0, 50.0, 90.0)
+
         opened, closed = self.config.gripper_open_deg, self.config.gripper_closed_deg
         # Same eleven combined six-servo writes as garbage_grap.py in the archive.
         steps = [
-            (upright(observe), opened, 1000, "approaching"),
-            (upright(grip), opened, 1000, "approaching"),
+            (carry(observe), opened, 1000, "approaching"),
+            (carry(grip), opened, 1000, "approaching"),
             (grip, opened, 1400, "gripping"),
             (grip, closed, 800, "gripping"),
-            (upright(grip), closed, 1000, "lifting"),
-            (upright(drop), closed, 1000, "transferring"),
+            (carry(grip), closed, 1000, "lifting"),
+            (carry(drop), closed, 1000, "transferring"),
             (drop, closed, 1400, "releasing"),
             (drop, opened, 800, "releasing"),
-            (upright(drop), opened, 1000, "returning_to_observe"),
-            (upright(observe), opened, 1000, "returning_to_observe"),
+            (carry(drop), opened, 1000, "returning_to_observe"),
+            (carry(observe), opened, 1000, "returning_to_observe"),
             (observe, opened, 1000, "returning_to_observe"),
         ]
         # Validate the entire path before sending any device command.
@@ -450,9 +499,13 @@ class MotionExecutor:
         for index, (target, duration, phase) in enumerate(targets):
             self._display.update(stage=index, stage_started_ns=monotonic_ns())
             self._publish_display()
-            self._pose(command.command_id, target, duration, phase, feedback)
-            self._display.update(readback=self._sample, readback_stage=index)
-            self._publish_display()
+            # Prototype 1.1.0: pick descent, grip, bin descent and final observation.
+            check = index + 1 in (3, 4, 7, 11)
+            self._pose(command.command_id, target, duration, phase, feedback, check=check,
+                       tolerance=self._observation_pose()[1] if index == len(targets)-1 else None)
+            if check:
+                self._display.update(readback=self._sample, readback_stage=index)
+                self._publish_display()
         return "returning_to_observe"
 
     def _publish_display(self):
@@ -468,16 +521,22 @@ class MotionExecutor:
         self._check_current_joints(target[:5])
         return target
 
-    def _pose(self, command_id, target, duration, phase, feedback, *, tolerance=None):
+    def _pose(self, command_id, target, duration, phase, feedback, *, tolerance=None, check=True):
         self._phase = phase
         self._emit(feedback, MotionStatus(command_id, "running", phase=phase))
         with self._io_lock, _device_errors("device_communication"):
             self.actuator.move_pose(target[:5], target[5], duration)
+        if not check:
+            return
         actual = self._read_joints()
         if tolerance is None:
             tolerance = self.config.stage_tolerance_deg
         if tolerance is None:
             tolerance = self.config.observation_tolerance_deg
+        if any(abs(x-y) > tolerance for x,y in zip(actual, target)):
+            self.report('settle', actual=actual, expected=target, tolerance=tolerance)
+            time.sleep(0.2)
+            actual = self._read_joints()
         for index, (readback, expected) in enumerate(zip(actual, target), start=1):
             if abs(readback - expected) > tolerance:
                 raise _MotionFailure(
@@ -504,6 +563,7 @@ class MotionExecutor:
         self._check_current_joints(values[:5])
         if not 0 <= values[5] <= 180:
             raise _MotionFailure("joint_limit", "readback gripper is outside its configured limit")
+        self.report("sample", angles=values, target=self._observation_pose()[0])
         return {"angles_deg": values, "start_ns": started, "end_ns": ended}
 
     def _check_solution(self, solution: KinematicsSolution) -> tuple[float, ...]:

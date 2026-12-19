@@ -63,6 +63,7 @@ const connectionLabel = computed(() =>
         ><StatusBadge :state="batch.state" /><span v-if="!connected" class="caption">此前状态</span>
       </button>
       <div class="session">
+        <slot />
         <ShieldCheck :size="16" aria-hidden="true" /><span>{{ roleLabel }}</span
         ><button
           v-if="claimable"

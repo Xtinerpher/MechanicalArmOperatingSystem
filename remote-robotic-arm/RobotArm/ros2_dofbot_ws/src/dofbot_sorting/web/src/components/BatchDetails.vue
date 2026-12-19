@@ -10,6 +10,7 @@ import {
 } from "../domain";
 import StatusBadge from "./StatusBadge.vue";
 import ResultTable from "./ResultTable.vue";
+import GraspReport from "./GraspReport.vue";
 import TargetList from "./TargetList.vue";
 import EventTimeline from "./EventTimeline.vue";
 import ImageViewer from "./ImageViewer.vue";
@@ -61,10 +62,12 @@ watch(
           >{{ formatTime(batch.started_at, true) }}</time
         >
       </div>
-      <ResultTable :targets="batch.targets" />
+      <ResultTable :targets="batch.targets" :verified="!!batch.attempts" />
+      <GraspReport :batch="batch" history />
       <div class="section-heading"><h3>目标结果</h3></div>
       <TargetList
         :targets="batch.targets"
+        :attempts="batch.attempts"
         selectable
         :selected-id="targetId"
         @select="targetId = $event"
@@ -74,8 +77,8 @@ watch(
         class="record-anomaly"
       >
         <h3>异常与处理说明</h3>
-        <p v-if="batch.reason">{{ batch.reason }}</p>
-        <p v-if="batch.review_note">{{ batch.review_note }}</p>
+        <p v-if="batch.machine_reason || batch.reason">{{ batch.machine_reason || batch.reason }}</p>
+        <p v-if="batch.review_note">人工核对 · {{ batch.review_note }}</p>
         <p v-if="!batch.reason && !batch.review_note" class="caption">
           具体原因见目标与关联事件。
         </p>

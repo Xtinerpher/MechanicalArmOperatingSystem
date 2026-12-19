@@ -105,6 +105,7 @@ export class HttpGateway implements ConsoleGateway {
       body?: unknown;
       query?: Record<string, string>;
       mutation?: boolean;
+      deviceControl?: boolean;
       allowRefusal?: boolean;
       signal?: AbortSignal;
     } = {},
@@ -118,7 +119,7 @@ export class HttpGateway implements ConsoleGateway {
     else options.signal?.addEventListener("abort", abort, { once: true });
     const timer = setTimeout(
       () => controller.abort(),
-      this.config.requestTimeoutMs,
+      options.deviceControl ? 20000 : this.config.requestTimeoutMs,
     );
     try {
       const response = await this.fetcher(url.href, {
@@ -272,6 +273,22 @@ export class HttpGateway implements ConsoleGateway {
       },
       { body: request, mutation: true, allowRefusal: true },
     );
+  }
+  deviceStatus() {
+    return this.request('/api/v1/device', (value) => {
+      const { sample, event } = value as { sample: { angles: number[]; target: number[] } | null; event: string };
+      if (typeof event !== 'string' || (sample !== null && ![sample.angles, sample.target].every(
+        a => Array.isArray(a) && a.length === 6 && a.every(Number.isFinite)))) throw new Error('无效回读');
+      return { sample, event };
+    });
+  }
+  deviceControl(action: 'inspect' | 'recover', ticket: string) {
+    return this.request('/api/v1/device', (value) => {
+      const result = value as { accepted: boolean; request_id: string; reason: string };
+      if (typeof result.accepted !== 'boolean' || typeof result.request_id !== 'string' ||
+          typeof result.reason !== 'string') throw new Error('无效设备响应');
+      return result;
+    }, { body: { action, ticket, confirmed: action === 'recover' }, mutation: true, deviceControl: true });
   }
   async claim() {
     if (typeof navigator !== "undefined" && !navigator.locks) {

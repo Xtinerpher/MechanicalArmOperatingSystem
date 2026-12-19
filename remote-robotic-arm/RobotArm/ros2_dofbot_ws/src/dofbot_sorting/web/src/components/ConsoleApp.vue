@@ -8,6 +8,7 @@ import {
   validColors,
   type Color,
   type ImageKind,
+  motionLabel,
   type Scan,
 } from "../domain";
 import type { ConsoleGateway } from "../api/gateway";
@@ -24,6 +25,7 @@ import { parseVoiceIntent } from "../voice";
 import InspectionWorkspace from "./InspectionWorkspace.vue";
 import HistoryView from "./HistoryView.vue";
 import BatchDetails from "./BatchDetails.vue";
+import DeviceRecovery from "./DeviceRecovery.vue";
 import DeviceReadiness from "./DeviceReadiness.vue";
 import ReviewDialog from "./ReviewDialog.vue";
 import ConsoleDialog from "./ConsoleDialog.vue";
@@ -135,7 +137,7 @@ const phase = computed(() =>
                 active.value?.state || "",
               )
             ? "流程结束"
-            : `${active.value?.phase ? PHASE_LABELS[active.value.phase] : "阶段待确认"}${active.value?.action_detail ? ` · ${active.value.action_detail}` : ""}`,
+            : `${active.value?.phase ? PHASE_LABELS[active.value.phase] : "阶段待确认"}${active.value?.action_detail ? ` · ${motionLabel(active.value.action_detail)}` : ""}`,
 );
 const message = computed(() =>
   [props.configurationError, connectionError.value, error.value]
@@ -404,7 +406,9 @@ async function changeRole() {
           @dismiss-voice-warning="voiceWarning = false"
           @review="reviewOpen = true"
           @current="navigate('run')"
-      /></template>
+        >
+          <button v-if="gateway.mode === 'http' && gateway.deviceControl" class="text-button" @click="openDevices">设备与恢复</button>
+        </GlobalStatusBar></template>
       <template v-if="view === 'run'">
         <section v-if="preparing" class="sorting-workspace preparation-workspace" aria-label="批次准备">
           <div class="page-head"><h1>分拣作业</h1></div>
@@ -507,6 +511,8 @@ async function changeRole() {
           <X :size="18" />
         </button>
       </div>
+      <DeviceRecovery v-if="gateway.mode === 'http' && gateway.deviceControl && gateway.deviceStatus"
+        :gateway="gateway" :enabled="canControl && !isActive(active)" :active="isActive(active)" />
       <DeviceReadiness
         :readiness="snapshot?.readiness || null"
         :connected="connected"

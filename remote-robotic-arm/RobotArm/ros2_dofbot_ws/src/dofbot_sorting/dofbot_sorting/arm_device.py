@@ -1,8 +1,63 @@
 """Lazy Arm_Lib adapter used only by the Atlas motion process."""
 
+import errno
 import math
 import time
 from typing import Any, Sequence
+
+
+class _ServoBus:
+    """Arm_Lib 0.0.5 catches even bus exceptions and returns None on success too."""
+    def __init__(self, bus, report, stopped):
+        self.bus, self.report, self.stopped = bus, report, stopped
+        self.sent = False
+        self.error = None
+
+    def __getattr__(self, name):
+        return getattr(self.bus, name)
+
+    def write_i2c_block_data(self, address, register, data):
+        for attempt in range(1, 4):
+            try:
+                if attempt > 1 and self.stopped():
+                    raise RuntimeError('stop during I2C retry')
+                self.bus.write_i2c_block_data(address, register, data)
+            except Exception as error:
+                # 0x1e stages duration only. Never replay a possibly accepted move.
+                safe = isinstance(error, OSError) and (error.errno == errno.ENXIO or
+                        (register == 0x1e and error.errno in (errno.EIO, errno.EREMOTEIO)))
+                retry = safe and attempt < 3
+                self.error = error
+                self.report('write', register=register, attempt=attempt, retry=retry, error=str(error))
+                if not retry:
+                    raise
+                time.sleep(0.05)
+            else:
+                self.error = None
+                self.sent = register in (*range(0x11, 0x17), 0x1d)
+                if attempt > 1:
+                    self.report('write', register=register, attempt=attempt, retry=False, error='')
+                return
+
+
+def protect_writes(arm, report, stopped):
+    bus = arm.bus = _ServoBus(arm.bus, report, stopped)
+
+    def checked(send):
+        def write(*args, **kwargs):
+            bus.sent, bus.error = False, None
+            result = send(*args, **kwargs)
+            if bus.error is not None:
+                raise bus.error
+            if not bus.sent:
+                raise OSError('Arm_Lib did not submit a servo target')
+            return result
+        return write
+
+    for suffix in ('write', 'write6', 'write6_array'):
+        name = 'Arm_serial_servo_' + suffix
+        if hasattr(arm, name):
+            setattr(arm, name, checked(getattr(arm, name)))
 
 
 class ArmLibActuator:
@@ -19,6 +74,10 @@ class ArmLibActuator:
             import Arm_Lib  # type: ignore[import-not-found]
 
             arm = Arm_Lib.Arm_Device()
+        self.report = lambda *args, **kwargs: None
+        self.stopped = lambda: False
+        if hasattr(arm, 'bus'):
+            protect_writes(arm, lambda *a, **kw: self.report(*a, **kw), lambda: self.stopped())
         self.arm = arm
         self.move_duration_ms = move_duration_ms
         pose = self.read_joints()
@@ -62,12 +121,23 @@ class ArmLibActuator:
     def read_joints(self) -> tuple[float, ...]:
         values = []
         for index in range(1, 7):
-            value = self.arm.Arm_serial_servo_read(index)
-            if value is None or not math.isfinite(value):
-                raise ValueError(f"servo {index} did not return a finite angle")
+            for attempt in range(1, 4):
+                try:
+                    value = self.arm.Arm_serial_servo_read(index)
+                except OSError:
+                    value = None
+                if value is not None and math.isfinite(value):
+                    if attempt > 1:
+                        self.report('read', joint=index, attempt=attempt, error='', value=value)
+                    break
+                self.report('read', joint=index, attempt=attempt, error='invalid readback')
+                if attempt == 3:
+                    raise ValueError(f'servo {index} did not return a finite angle after 3 attempts')
+                time.sleep(0.2)
             values.append(float(value))
-            # Preserve the prototype's spacing between serial readbacks.
-            time.sleep(0.12)
+            # Match 1.1.0 ArmAdapter.verify_joints: five gaps for six reads.
+            if index < 6:
+                time.sleep(0.03)
         return tuple(values)
 
 

@@ -391,6 +391,18 @@ class RosRuntimeTests(unittest.TestCase):
         self.assertEqual(solution.joint1, 90.0)
         self.assertEqual(list(solution.joints), [90.0] * 5)
 
+    def test_coordinator_transport_serializes_detection_coordinates(self):
+        import json
+        from unittest.mock import patch
+
+        from dofbot_sorting.ros_coordinator import RosTransport
+
+        with patch("dofbot_sorting.ros_client.SortingClient", return_value=self.client):
+            transport = RosTransport(context=self.context, scan_timeout=5, motion_timeout=5)
+        response = transport.scan("batch-1", "scan-1")
+        serialized = json.loads(json.dumps(response, allow_nan=False))
+        self.assertEqual(serialized["detections"][0]["bbox_px"], [10, 20, 30, 40])
+
     def test_batch_service_validates_control_and_answers_authoritative_state(self):
         from dofbot_info.srv import BatchControl, BatchStatus, SessionHeartbeat
 

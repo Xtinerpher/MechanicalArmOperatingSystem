@@ -55,7 +55,8 @@ const poseLabel = computed(() => {
   if (display.mode === "demo") return animateStage.value ? "示例动作" : "示例姿态";
   if (display.mode === "dry-run") return "试运行姿态";
   if (unavailable.value || display.stale || !props.connected) return "上次关节读数";
-  return animateStage.value ? "计划动作" : "实测姿态";
+  if (animateStage.value) return "计划动作";
+  return display.stage === display.readback_stage ? "实测姿态" : "上次关节读数";
 });
 
 function hasAngles(angles: unknown): angles is number[] {
@@ -113,7 +114,10 @@ onMounted(() => {
     if (step && display) {
       const elapsed = (display.stage_ms ?? 0) + performance.now() - received;
       const fraction = Three.MathUtils.clamp(elapsed / step.duration_ms, 0, 1);
-      angles = readback.map((angle, index) => Three.MathUtils.lerp(angle, step.angles_deg[index], fraction));
+      const prior = (display.stage ?? 0) - 1;
+      const planned = display.steps?.[prior]?.angles_deg;
+      const start = prior !== display.readback_stage && hasAngles(planned) ? planned : readback;
+      angles = start.map((angle, index) => Three.MathUtils.lerp(angle, step.angles_deg[index], fraction));
       if (fraction < 1) renderId = requestAnimationFrame(draw);
     }
     arm.update(angles, display?.gripper_open_deg ?? 30, display?.gripper_closed_deg ?? 120);

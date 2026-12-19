@@ -95,6 +95,13 @@ class OmModel:
             raise ValueError("runtime output must match the declared FP16 shape")
         return np.ascontiguousarray(output, dtype=np.float32)
 
+    def warmup(self) -> None:
+        # Keep first-load latency outside the readiness and scan timeouts.
+        width, height = self.model_size
+        frame = np.zeros((1, 3, height, width), dtype=np.float32)
+        for _ in range(3):
+            self(frame)
+
     def close(self) -> None:
         if self.session is not None:
             session = self.session

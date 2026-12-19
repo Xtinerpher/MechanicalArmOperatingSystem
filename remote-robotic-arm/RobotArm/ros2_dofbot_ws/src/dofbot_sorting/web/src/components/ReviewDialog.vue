@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
-import type { Batch } from "../domain";
+import { colorInfo, type Batch } from "../domain";
 import ConsoleDialog from "./ConsoleDialog.vue";
 const props = defineProps<{
   open: boolean;
@@ -13,6 +13,8 @@ const emit = defineEmits<{
   close: [];
   submit: [batchId: string, note: string];
 }>();
+const conclusions = ref<Record<string, string>>({});
+const options = ["实际抓取成功", "实际抓取失败", "目标未摆放", "视觉误检或漏检", "其他"];
 const batchId = ref(""),
   inspected = ref(false),
   note = ref(""),
@@ -22,6 +24,7 @@ watch(
   (open) => {
     if (open) {
       if (batchId.value !== props.batch?.batch_id) {
+        conclusions.value = {};
         inspected.value = false;
         note.value = "";
       }
@@ -43,7 +46,17 @@ function submit() {
     localError.value = "请确认现场检查并填写处理说明。";
     return;
   }
-  emit("submit", batchId.value, note.value.trim());
+  if (props.batch.targets.some(t => !options.includes(conclusions.value[t.color]))) {
+    localError.value = "请逐色选择核对结论。";
+    return;
+  }
+  const results = props.batch.targets.map(t => `${colorInfo(t.color).name}：${conclusions.value[t.color]}`);
+  const summary = `${results.join("，")}。${note.value.trim()}`;
+  if (summary.length > 500) {
+    localError.value = "核对结论及说明合计不能超过 500 字。";
+    return;
+  }
+  emit("submit", batchId.value, summary);
 }
 </script>
 <template>
@@ -62,6 +75,14 @@ function submit() {
       <p v-if="localError || error" class="error" role="alert">
         {{ localError || error }}
       </p>
+      <p v-if="batch?.reason">系统判断 · {{ batch.reason }}</p>
+      <label v-for="t in batch?.targets" :key="t.target_id">
+        {{ colorInfo(t.color).name }} · 人工结论
+        <select v-model="conclusions[t.color]" required>
+          <option disabled value="">请选择</option>
+          <option v-for="option in options" :key="option">{{ option }}</option>
+        </select>
+      </label>
       <label class="inspection-checkbox"
         ><input
           v-model="inspected"
@@ -75,6 +96,7 @@ function submit() {
         id="review-note"
         v-model="note"
         required
+        maxlength="420"
         name="review_note"
         placeholder="记录检查结果与已采取的处理"
       />

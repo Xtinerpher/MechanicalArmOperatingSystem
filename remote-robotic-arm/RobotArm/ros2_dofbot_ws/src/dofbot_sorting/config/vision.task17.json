@@ -1,0 +1,109 @@
+{
+  "kind": "measured",
+  "verified": false,
+  "device": "davinci-mini / DOFBOT",
+  "camera": "/dev/video0",
+  "conditions": "Task 17 标定板和 29 mm 积木。现场摆位、工作区及真机回读须复核。",
+  "placement_instructions": [
+    "按原标定固定相机、底座、16 cm 标定板和四色桶，积木边与板边平行。"
+  ],
+  "calibration_version": "task17-1.1.0-86-129",
+  "raw_image_space": "task17-1.1.0-86-129-raw",
+  "image_space": "task17-1.1.0-86-129-rectified",
+  "raw_size": [
+    640,
+    480
+  ],
+  "image_size": [
+    640,
+    480
+  ],
+  "model_size": [
+    640,
+    640
+  ],
+  "classes": [
+    "red",
+    "green",
+    "blue",
+    "yellow"
+  ],
+  "observing_joints_deg": [
+    86,
+    129,
+    0,
+    0,
+    90
+  ],
+  "source_corners": [
+    [
+      538,
+      25
+    ],
+    [
+      78,
+      48
+    ],
+    [
+      8,
+      454
+    ],
+    [
+      633,
+      430
+    ]
+  ],
+  "xyt_threshold": 130,
+  "raw_to_image": [
+    [
+      1.4941112791366318,
+      0.2576053929545917,
+      -128.9057386344777
+    ],
+    [
+      0.08489661562197842,
+      1.6979323124395695,
+      -88.12268701561366
+    ],
+    [
+      7.682591826676648e-05,
+      0.0009320977617051321,
+      1.0
+    ]
+  ],
+  "task17_board": {
+    "width_m": 0.16,
+    "depth_m": 0.16,
+    "near_edge_y_m": 0.2,
+    "offset_xy": [
+      0.0066,
+      0.004
+    ],
+    "parallax": {
+      "observation_xy": [
+        86,
+        129
+      ],
+      "scale": 1.22,
+      "center_m": [
+        0.0035,
+        0.131
+      ],
+      "top_face_px": [
+        146,
+        118
+      ],
+      "edge_start_m": 0.055,
+      "edge_gain": 0.38
+    }
+  },
+  "workspace_mm": [
+    -80,
+    80,
+    200,
+    360
+  ],
+  "z_mm": 0,
+  "candidate_threshold": 0.25,
+  "nms_iou_threshold": 0.45
+}

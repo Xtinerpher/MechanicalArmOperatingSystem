@@ -26,8 +26,36 @@ def create_control_node(control, *, context=None, namespace="sorting"):
             self.create_service(ControlSession, "control_session", self.on_session)
             self.create_service(RuntimeReadiness, "runtime_readiness", self.on_readiness)
             self.create_service(SessionHeartbeat, "session_heartbeat", self.on_heartbeat)
+            if getattr(control.probe, 'mode', None) == 'real':
+                from .device_recovery import DeviceRecovery
+                from std_msgs.msg import String
+                self.device = DeviceRecovery(control)
+                self.create_service(BatchControl, 'device_control', self.on_device)
+                self.create_subscription(String, 'device_samples', self.on_sample, 30)
             self.faulted = False
             self.create_timer(0.1, self.expire_leases)
+
+        def on_sample(self, msg):
+            import json
+            data = json.loads(msg.data)
+            if data['kind'] != 'sample' or data['command']:
+                try:
+                    self.device.log(data['kind'], data)
+                except sqlite3.Error:
+                    self.get_logger().error('device audit write failed')
+
+        def on_device(self, request, response):
+            response.request_id = request.request_id
+            try:
+                if self.faulted:
+                    raise ValueError('协调器故障')
+                return self.device.run(request)
+            except ValueError as error:
+                response.reason = str(error)
+            except Exception as error:
+                self.get_logger().error(str(error))
+                response.reason = '设备操作结果未确认，请现场核对，勿重复下发'
+            return response
 
         def expire_leases(self):
             if self.faulted:

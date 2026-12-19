@@ -20,6 +20,13 @@ from .backend_contracts import BackendError, Control, identifier, unavailable_re
 from .archives import ImageFiles
 
 
+class DeviceBody(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    action: Literal['inspect', 'recover']
+    ticket: str = Field(max_length=64)
+    confirmed: bool
+
+
 class ControlBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     request_id: str = Field(min_length=1, max_length=128)
@@ -147,6 +154,18 @@ def create_app(queries, gateway, *, image_root, static_root=None, allowed_origin
         result = gateway.session(action, sid)
         return JSONResponse(result, status_code=200 if result["accepted"] else 409)
 
+    @app.get('/api/v1/device')
+    def device_status(request: Request):
+        page(request)
+        return gateway.device_status()
+
+    @app.post('/api/v1/device')
+    def device_control(body: DeviceBody, request: Request):
+        sid = page(request, mutate=True)
+        if body.action == 'recover' and not (body.confirmed and body.ticket):
+            raise BackendError('invalid_request', '需要设备检测与现场确认', 400)
+        return gateway.device_control(sid, body.action, body.ticket, uuid4().hex)
+
     @app.get("/api/v1/snapshot")
     def snapshot(request: Request):
         sid = page(request)
@@ -248,7 +267,7 @@ def create_app(queries, gateway, *, image_root, static_root=None, allowed_origin
             raise BackendError("not_found", "frontend static artifact not configured", 404)
         if path in ("", "monitor", "records"):
             file = static / "index.html"
-        elif path == "console-config.json" or path.startswith("assets/"):
+        elif path == "console-config.json" or path.startswith(("assets/", "voice/")):
             file = (static / path).resolve()
             if not file.is_relative_to(static):
                 raise BackendError("not_found", "resource does not exist", 404)

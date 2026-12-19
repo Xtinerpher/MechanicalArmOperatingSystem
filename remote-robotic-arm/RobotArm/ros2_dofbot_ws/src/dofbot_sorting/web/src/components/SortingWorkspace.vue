@@ -17,6 +17,7 @@ import ImageViewer from "./ImageViewer.vue";
 import BatchProgress from "./BatchProgress.vue";
 import PhaseInspector from "./PhaseInspector.vue";
 import StatusBadge from "./StatusBadge.vue";
+import GraspReport from "./GraspReport.vue";
 import TargetList from "./TargetList.vue";
 import ResultTable from "./ResultTable.vue";
 import EventTimeline from "./EventTimeline.vue";
@@ -108,6 +109,7 @@ watch(
         @inspect-vision="$emit('inspect')"
       />
     </div>
+    <GraspReport :batch="batch" :stale="!connected" />
     <div
       class="operation-grid"
       :class="{ 'aux-collapsed': !panel }"
@@ -159,10 +161,11 @@ watch(
           </div>
           <TargetList
             :targets="batch.targets"
+            :attempts="batch.attempts"
             selectable
             :selected-id="targetId"
             @select="targetId = $event"
-          /><ResultTable :targets="batch.targets" compact />
+          /><ResultTable :targets="batch.targets" :verified="!!batch.attempts" compact />
         </section>
         <TaskControlPanel
           :batch="batch"

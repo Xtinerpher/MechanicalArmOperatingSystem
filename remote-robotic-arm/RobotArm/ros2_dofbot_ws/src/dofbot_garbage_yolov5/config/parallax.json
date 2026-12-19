@@ -1,0 +1,8 @@
+{
+  "observation_xy": [86, 129],
+  "scale": 1.22,
+  "center_m": [0.0035, 0.131],
+  "top_face_px": [146, 118],
+  "edge_start_m": 0.055,
+  "edge_gain": 0.38
+}

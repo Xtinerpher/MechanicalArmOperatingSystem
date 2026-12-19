@@ -2,6 +2,7 @@
 import {
   type Batch,
   type Readiness,
+  motionLabel,
   type Scan,
   type ImageKind,
 } from "../domain";
@@ -56,7 +57,7 @@ defineEmits<{
       <template v-else
         ><ScanEvidence
           :scan="batch?.latest_scan || null"
-          :phase="historical ? '历史扫描' : batch?.action_detail || '最近扫描'"
+          :phase="historical ? '历史扫描' : motionLabel(batch?.action_detail || '') || '最近扫描'"
           :stale="!historical && !connected"
           :demo="demo"
           @zoom="(s, k) => $emit('zoom', s, k)" /><EventTimeline

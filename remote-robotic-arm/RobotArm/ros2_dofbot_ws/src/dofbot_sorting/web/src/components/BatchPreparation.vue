@@ -20,14 +20,6 @@ const props = defineProps<{
 const colors = defineModel<Color[]>("colors", { required: true });
 defineEmits<{ start: []; claim: []; toggleVoice: [] }>();
 const ready = computed(() => props.connected && props.readiness?.ready);
-const ordered = computed(() => colors.value.map((id) => COLORS.find((color) => color.id === id)!));
-function move(index: number, offset: number) {
-  const next = [...colors.value];
-  const destination = index + offset;
-  if (destination < 0 || destination >= next.length) return;
-  [next[index], next[destination]] = [next[destination], next[index]];
-  colors.value = next;
-}
 </script>
 <template>
   <form class="preparation-panel" @submit.prevent="$emit('start')">
@@ -72,20 +64,7 @@ function move(index: number, offset: number) {
             >
           </div>
         </fieldset>
-        <section v-if="ordered.length" aria-label="抓取顺序">
-          <h3>抓取顺序</h3>
-          <ol class="color-order">
-            <li v-for="(color, index) in ordered" :key="color.id">
-              <span>{{ color.name }}</span>
-              <div>
-                <button type="button" class="inline-link" :disabled="busy || voiceLocked || index === 0"
-                  :aria-label="`${color.name}上移`" @click="move(index, -1)">上移</button>
-                <button type="button" class="inline-link" :disabled="busy || voiceLocked || index === ordered.length - 1"
-                  :aria-label="`${color.name}下移`" @click="move(index, 1)">下移</button>
-              </div>
-            </li>
-          </ol>
-        </section>
+        <p class="caption">只选目标颜色。每次扫描后按离机械臂由近到远自动抓取，抓后仍检出会自动重试。</p>
         <p v-if="!validColors(colors)" class="error" role="status">
           请选择一至四种不同颜色。
         </p>

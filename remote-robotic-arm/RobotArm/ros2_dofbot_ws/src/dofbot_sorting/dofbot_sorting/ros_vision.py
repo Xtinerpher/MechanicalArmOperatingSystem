@@ -9,8 +9,7 @@ from pathlib import Path
 import time
 
 import rclpy
-from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
-from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.utilities import remove_ros_args
 
@@ -46,7 +45,7 @@ class VisionNode(Node):
                 CompressedImage, "camera_preview",
                 QoSProfile(depth=1, reliability=qos_profile_sensor_data.reliability))
             self._preview_timer = self.create_timer(
-                0.2, self._preview, callback_group=MutuallyExclusiveCallbackGroup())
+                0.2, self._preview)
 
     def _preview(self):
         import cv2
@@ -152,6 +151,8 @@ def main(args=None):
     executor = None
     stream = hold_client = None
     with model if model is not None else nullcontext():
+        if model is not None:
+            model.warmup()
         try:
             rclpy.init(args=args)
             capture = None
@@ -171,7 +172,8 @@ def main(args=None):
                                     config=config, model_version=model.model_version if model else "preview-only",
                                     verified_capture=capture)
             node = VisionNode(scanner, stream=stream)
-            executor = MultiThreadedExecutor(num_threads=2, context=node.context)
+            # Ascend ACL context belongs to the thread that loaded and warmed the OM.
+            executor = SingleThreadedExecutor(context=node.context)
             executor.add_node(node)
             executor.spin()
         except (KeyboardInterrupt, ExternalShutdownException):

@@ -7,7 +7,15 @@ import type {
   Snapshot,
 } from "../domain";
 
+export interface DeviceStatus {
+  sample: { angles: number[]; target: number[] } | null;
+  event: string;
+}
 export interface ConsoleGateway {
+  deviceStatus?(): Promise<DeviceStatus>;
+  deviceControl?(action: 'inspect' | 'recover', ticket: string): Promise<{
+    accepted: boolean; reason: string; request_id: string;
+  }>;
   readonly mode: "http" | "demo" | "unconfigured";
   snapshot(sessionId: string | null): Promise<Snapshot>;
   cameraPreview?(signal: AbortSignal): Promise<{ image: Blob; updatedAt: string }>;

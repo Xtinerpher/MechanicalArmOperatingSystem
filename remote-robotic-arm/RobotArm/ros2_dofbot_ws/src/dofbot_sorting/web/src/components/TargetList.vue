@@ -1,7 +1,14 @@
 <script setup lang="ts">
-import { colorInfo, TARGET_LABELS, type Target } from "../domain";
-defineProps<{ targets: Target[]; selectable?: boolean; selectedId?: string }>();
+import { colorInfo, TARGET_LABELS, type Target, type GraspAttempt, graspLabel } from "../domain";
+const props = defineProps<{ targets: Target[]; attempts?: GraspAttempt[]; selectable?: boolean; selectedId?: string }>();
 defineEmits<{ select: [id: string] }>();
+function label(t: Target) {
+  const rows = props.attempts?.filter(a => a.target_id === t.target_id);
+  if (!rows?.length) return TARGET_LABELS[t.state];
+  const last = rows[rows.length - 1];
+  const text = t.state === "processing" ? graspLabel(last) : t.state === "completed" ? "抓取成功" : TARGET_LABELS[t.state];
+  return `${text} · ${rows.length} 次`;
+}
 </script>
 <template>
   <div class="targets">
@@ -19,7 +26,7 @@ defineEmits<{ select: [id: string] }>();
             }}<small>{{ colorInfo(target.color).category }}</small></span
           >
           <span class="target-state" :class="target.state">{{
-            TARGET_LABELS[target.state]
+            label(target)
           }}</span>
         </summary>
         <div class="target-details">
@@ -33,7 +40,7 @@ defineEmits<{ select: [id: string] }>();
           <p v-if="target.command_id">
             动作 <code>{{ target.command_id }}</code>
           </p>
-          <p v-if="target.recheck_count !== null">
+          <p v-if="!attempts && target.recheck_count !== null">
             专门复查 {{ target.recheck_count }} 次
           </p>
         </div>

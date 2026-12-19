@@ -147,6 +147,8 @@ class CoordinatorControl:
             conn.execute("UPDATE motions SET submission='terminal',state='failed',reason=?,updated_at=? WHERE command_id=?",
                          ("stopped before submission", utc_now(), motion["command_id"]))
             if motion["target_id"]:
+                conn.execute("UPDATE grasp_attempts SET verification='cancelled',ended_at=? WHERE command_id=?",
+                             (utc_now(), motion["command_id"]))
                 conn.execute("UPDATE targets SET state='skipped',reason='stopped before submission' WHERE target_id=?", (motion["target_id"],))
                 Store.event(conn, batch["batch_id"], "skipped", "stopped before submission", target_id=motion["target_id"], command_id=motion["command_id"], scan_id=motion["scan_id"])
             motion = None

@@ -163,6 +163,54 @@ class CameraStream:
         return self._decode(payload)
 
 
+# Rectified Task 17 board, 48 px search windows (left, top, vertical line).
+# The border can run out of frame; the cross is not a reserved placement area.
+_BOARD_LINES = {
+    'top_left': (18, 0, False), 'top_right': (520, 0, False),
+    'right_top': (592, 60, True), 'right_middle': (592, 165, True),
+    'right_bottom': (592, 270, True),
+    'cross_h': (233, 232, False), 'cross_v': (280, 200, True),
+}
+# Separate scale from global variance. Archived clear lines scored >=163,
+# versus <=71 after adding Gaussian blur (sigma=1 px). Verify at the site.
+BOARD_FOCUS_MIN = 120.0
+BOARD_FOCUS_VERSION = 'task17-1.1.0-86-129'
+
+
+def board_focus(area):
+    import cv2
+    import numpy as np
+
+    if area.shape != (480, 640, 3):
+        raise ValueError('Task 17 reference lines require a 640x480 rectified board')
+    scores = {}
+    rows = np.arange(48)
+    for name, (x, y, vertical) in _BOARD_LINES.items():
+        patch = area[y:y+48, x:x+48]
+        if not vertical:
+            patch = patch.swapaxes(0, 1)
+        gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY).astype(float)
+        # Across a printed line both sides must be lighter. A single block
+        # edge, saturated colour or clipped line is not a focus reference.
+        contrast = np.minimum(gray[:, :-12], gray[:, 12:]) - gray[:, 6:-6]
+        center = contrast.argmax(axis=1) + 6
+        colors = patch[rows[:, None], center[:, None] + [-6, 0, 6]]
+        visible = ((contrast.max(axis=1) >= 75) & (gray[rows, center] <= 110)
+                   & (np.ptp(colors, axis=2).max(axis=1) < 95))
+        if visible.sum() < 24:
+            continue
+        visible &= abs(center - np.median(center[visible])) <= 5
+        if visible.sum() < 24:
+            continue
+        profiles = gray[rows[:, None], center[:, None] + np.arange(-6, 7)]
+        # Only measure the line, not textures elsewhere in the window.
+        energy = np.square(np.diff(profiles[visible], n=2, axis=1)).sum(axis=1) / 48
+        scores[name] = float(np.median(energy))
+    # Lower median: with two visible references both must pass.
+    values = sorted(scores.values())
+    return (values[(len(values)-1)//2] if len(values) >= 2 else 0.0), scores
+
+
 class VerifiedCapture:
     """Reopen for each candidate and verify pose only after finding a clear frame."""
 
@@ -170,7 +218,8 @@ class VerifiedCapture:
         self.stream = stream
         self.client = client
         self.config = config
-        self.sharpness_min = sharpness_min
+        self.use_board = getattr(config.calibration, 'version', '') == BOARD_FOCUS_VERSION
+        self.sharpness_min = max(BOARD_FOCUS_MIN, sharpness_min) if self.use_board else sharpness_min
         self.origin = boot_id()
 
     def __call__(self, batch_id, scan_id, requested_ns, evidence):
@@ -186,6 +235,8 @@ class VerifiedCapture:
         attempts = []
         evidence.update(observation_hold=hold, requested_ns=requested_ns,
                         attempts=attempts, sharpness_min=self.sharpness_min)
+        if self.use_board:
+            evidence['focus_method'] = 'task17-board-lines-v1'
         with self.stream.pause(deadline):
             for number in range(1, _MAX_ATTEMPTS + 1):
                 attempt = {"number": number}
@@ -196,10 +247,14 @@ class VerifiedCapture:
                 area = rectify_image(image, self.config.raw_to_image, self.config.calibration.image_size)
                 gray = cv2.cvtColor(area, cv2.COLOR_BGR2GRAY)
                 sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+                if self.use_board:
+                    attempt['global_variance'] = sharpness
+                    sharpness, attempt['regions'] = board_focus(area)
                 _remaining(deadline)
                 attempt.update(frame_read_ns=frame_read_ns, sharpness=sharpness)
                 if sharpness < self.sharpness_min:
-                    attempt["reason"] = "frame too blurred"
+                    attempt['reason'] = ('insufficient reference lines' if self.use_board and
+                                         len(attempt['regions']) < 2 else 'frame too blurred')
                     continue
                 proof = self.client.hold(
                     operation="verify", hold_id=hold["hold_id"], frame_read_ns=frame_read_ns,
@@ -210,4 +265,8 @@ class VerifiedCapture:
                     raise ValueError("post-capture readback does not match the selected frame")
                 evidence["selected_frame"] = {"pose_check": proof, "sharpness": sharpness}
                 return image, captured_at
+        if self.use_board:
+            if all(len(a['regions']) < 2 for a in attempts):
+                raise ValueError('连续四帧可见参考线不足，请检查标定板边框是否被遮挡或移出画面')
+            raise ValueError(f"连续四帧参考线清晰度未通过，最高 {max(a['sharpness'] for a in attempts):.1f}，要求 {self.sharpness_min:g}")
         raise ValueError("all four new frames were too blurred")

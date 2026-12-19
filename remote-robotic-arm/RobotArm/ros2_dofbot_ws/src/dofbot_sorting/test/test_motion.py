@@ -164,7 +164,19 @@ class MotionExecutorTests(unittest.TestCase):
         self.assertEqual(arm.overwritten, 0)
         self.assertIsNone(arm.pending)
         self.assertEqual(arm.actual, [90.0] * 5 + [20.0])
-        self.assertGreaterEqual(clock.elapsed, 6.3)
+        # 11 moves + settling (13.6 s), plus the initial read and four critical readbacks.
+        self.assertAlmostEqual(clock.elapsed, 13.6 + 5 * 5 * 0.03)
+
+    def test_readback_spaces_all_six_servos_without_trailing_delay(self):
+        calls = []
+        arm = FakeArm()
+        def read(index):
+            calls.append(index)
+            return 90
+        arm.Arm_serial_servo_read = read
+        with patch("time.sleep", side_effect=calls.append):
+            ArmLibActuator(arm=arm, move_duration_ms=700)
+        self.assertEqual(calls, [1, .03, 2, .03, 3, .03, 4, .03, 5, .03, 6])
 
     def test_sort_runs_known_coordinate_sequence_and_converts_mm_to_m(self):
         kinematics = FakeKinematics()
@@ -182,13 +194,30 @@ class MotionExecutorTests(unittest.TestCase):
         self.assertEqual(len(kinematics.requests), 1)
         self.assertEqual(kinematics.requests[0][0], (0.01, 0.02, 0.0))
         self.assertEqual(actuator.poses, [
-            ((90,90,90,90,90),20,1000), ((90,90,90,90,90),20,1000),
+            ((90,80,60,50,90),20,1000), ((90,80,60,50,90),20,1000),
             ((90,90,90,90,90),20,1400), ((90,90,90,90,90),130,800),
-            ((90,90,90,90,90),130,1000), ((50,90,90,90,90),130,1000),
+            ((90,80,60,50,90),130,1000), ((50,80,60,50,90),130,1000),
             ((50,20,62,43,90),130,1400), ((50,20,62,43,90),20,800),
-            ((50,90,90,90,90),20,1000), ((90,90,90,90,90),20,1000),
+            ((50,80,60,50,90),20,1000), ((90,80,60,50,90),20,1000),
             ((90,90,90,90,90),20,1000),
         ])
+
+    def test_sort_only_publishes_real_readbacks_at_prototype_checkpoints(self):
+        actuator = FakeActuator()
+        reads, stages = [], []
+        read = actuator.read_joints
+
+        def record_read():
+            reads.append(len(actuator.poses))
+            return read()
+
+        actuator.read_joints = record_read
+        executor = MotionExecutor(FakeKinematics(), actuator, motion_config(),
+                                  telemetry=lambda data: stages.append(data['readback_stage']))
+        result = executor.execute(MotionCommand('checkpoints', 'sort', PointMm(10, 20, 30), 'harmful'))
+        self.assertEqual(result.state, 'completed')
+        self.assertEqual(reads, [0, 3, 4, 7, 11])
+        self.assertEqual(set(stages), {-1, 2, 3, 6, 10})
 
     def test_observe_preserves_pose_at_quantized_tolerance(self):
         actuator = FakeActuator(readback=(89, 90, 90, 90, 91, 21))

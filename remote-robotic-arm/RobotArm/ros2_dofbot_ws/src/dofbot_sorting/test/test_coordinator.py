@@ -65,6 +65,7 @@ class Transport:
         self.commands, self.scans = [], []
         self.on_scan = lambda: None
         self.on_motion = lambda command: None
+        self.keep = False
         self.early_result = False
         self.outcome = None
 
@@ -90,7 +91,7 @@ class Transport:
         self.on_motion(command)
         if not self.early_result:
             submitted()
-        status = self.outcome or self.executor.execute(command)
+        status = self.outcome or self.executor.execute(command, feedback=feedback)
         if status.command_id != command.command_id:
             status = MotionStatus(
                 command.command_id, status.state, reason=status.reason
@@ -105,7 +106,7 @@ class Transport:
                 "recyclable": "blue",
                 "other": "yellow",
             }[command.bin_id]
-            if color in self.colors:
+            if not self.keep and color in self.colors:
                 self.colors.remove(color)
         return status
 
@@ -159,15 +160,15 @@ class CoordinatorTests(unittest.TestCase):
 
     def test_four_color_batch_uses_new_archives_and_persists_every_command(self):
         self.start(("red", "green", "blue", "yellow"))
-        for _ in range(5):
+        for _ in range(9):
             self.coordinator.step()
         batch = self.queries.batch(self.batch_id)
         self.assertEqual(self.coordinator.fault, "")
         self.assertEqual(batch["state"], "completed")
-        self.assertEqual(len(self.transport.scans), 4)
-        self.assertEqual(len(set(self.transport.scans)), 4)
+        self.assertEqual(len(self.transport.scans), 9)
+        self.assertEqual(len(set(self.transport.scans)), 9)
         self.assertEqual(
-            [c.action for c in self.transport.commands], ["observe", "sort"] * 4
+            [c.action for c in self.transport.commands], ["observe", "sort", "observe"] * 4 + ["observe"]
         )
         self.assertEqual(len(self.transport.actuator.commands), 44)
         with self.store.connection() as conn:
@@ -175,7 +176,7 @@ class CoordinatorTests(unittest.TestCase):
                 conn.execute(
                     "SELECT count(*) FROM motions WHERE submission='terminal'"
                 ).fetchone()[0],
-                8,
+                13,
             )
 
     def _run_guarded_scan(self, frames, *, drift=False, timed_out=False, mismatch=False):
@@ -298,60 +299,141 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual([command.action for command in self.transport.commands], ["observe"])
         self.assertEqual(self.transport.actuator.commands, [])
 
-    def test_missing_color_is_rechecked_once_then_skipped_with_stable_target(self):
+    def run_steps(self, count):
+        for _ in range(count):
+            self.coordinator.step()
+            self.assertFalse(self.coordinator.fault)
+        return self.queries.current()
+
+    def test_two_new_absences_and_ignore_unrequested_colors(self):
+        self.start()
+        batch = self.run_steps(2)
+        self.assertEqual(batch["targets"][0]["state"], "processing")
+        self.assertEqual(batch["attempts"][0]["clear_count"], 1)
+        batch = self.run_steps(1)
+        self.assertEqual(batch["state"], "completed")
+        attempt, = batch["attempts"]
+        self.assertEqual(attempt["verification"], "passed")
+        self.assertEqual(attempt["before_scan_id"], self.transport.scans[0])
+        self.assertEqual(attempt["after_scan_id"], self.transport.scans[2])
+        self.assertEqual([d["color"] for d in batch["latest_scan"]["detections"]], ["green", "blue", "yellow"])
+        stages = [e["reason"] for e in batch["events"] if e["phase"] == "executing" and e["command_id"]]
+        self.assertEqual(stages, ["接近目标", "夹取", "抬升", "转移", "释放", "返回观察位"])
+
+    def test_nearest_retries_without_rotation_and_last_attempt_can_succeed(self):
+        self.start(("red", "green"))
+        self.transport.colors = ["red", "green"]
+        def distances(tensor):
+            rows = self.transport.infer(tensor)
+            for i, color in enumerate(self.transport.colors):
+                rows[0, i, 1] = 340 if color == "red" else 190
+            return rows
+        self.transport.scanner.inference = distances
+        self.transport.keep = True
+        self.run_steps(2)
+        self.transport.keep = False
+        batch = self.run_steps(6)
+        self.assertEqual(batch["state"], "completed")
+        self.assertEqual(batch["max_attempts"], 4)
+        self.assertEqual([a["color"] for a in batch["attempts"]], ["green"] * 3 + ["red"])
+        self.assertEqual([a["verification"] for a in batch["attempts"]], ["visible"] * 2 + ["passed"] * 2)
+        self.assertEqual(len({a["command_id"] for a in batch["attempts"]}), 4)
+        self.assertEqual(len({a["before_scan_id"] for a in batch["attempts"]}), 4)
+
+    def test_budget_exhaustion_waits_for_last_check_and_preserves_machine_result(self):
+        self.transport.keep = True
+        self.start()
+        self.assertEqual(self.run_steps(3)["state"], "running")
+        batch = self.run_steps(4)
+        self.assertEqual(batch["state"], "needs_review")
+        self.assertEqual(len(batch["attempts"]), 3)
+        self.assertEqual(len(self.transport.scans), 4)
+        self.assertEqual(batch["targets"][0]["state"], "failed")
+        self.assertIn("上限", batch["reason"])
+        note = "红色：视觉误检或漏检；已检查"
+        self.control.control(Control("close", "page", "close_review", batch_id=self.batch_id, review_note=note))
+        closed = self.run_steps(1)
+        self.assertEqual(closed["state"], "stopped")
+        self.assertEqual(closed["attempts"], batch["attempts"])
+        self.assertEqual(closed["review_note"], note)
+        self.assertEqual(closed["machine_reason"], batch["reason"])
+
+    def test_missing_three_frames_does_not_prove_success(self):
         self.transport.colors = []
         self.start()
-        target = self.queries.batch(self.batch_id)["targets"][0]["target_id"]
-        for _ in range(3):
-            self.coordinator.step()
-        batch = self.queries.batch(self.batch_id)
-        self.assertEqual(batch["state"], "completed_with_skips")
-        self.assertEqual(batch["targets"][0]["target_id"], target)
-        self.assertEqual(batch["targets"][0]["recheck_count"], 1)
-        self.assertEqual(len(self.transport.scans), 2)
-        self.assertTrue(all(c.action == "observe" for c in self.transport.commands))
-        self.assertEqual(batch["targets"][0]["scan_id"], self.transport.scans[-1])
+        self.assertEqual(self.run_steps(2)["state"], "running")
+        batch = self.run_steps(2)
+        self.assertEqual(batch["state"], "needs_review")
+        self.assertEqual(batch["missing_count"], 3)
+        self.assertEqual(len(self.transport.scans), 3)
+        self.assertFalse(batch["attempts"])
 
-    def test_missing_first_color_is_rechecked_after_requested_first_round(self):
+    def test_missing_color_does_not_block_available_colors(self):
         self.transport.colors = ["red", "blue"]
         self.start(("green", "red", "blue"))
-        self.coordinator.step()
-        batch = self.queries.batch(self.batch_id)
-        self.assertEqual(batch["expected_colors"], ["green", "red", "blue"])
-        self.assertEqual(batch["state"], "running")
-        self.assertEqual(len(self.transport.scans), 1)
+        batch = self.run_steps(9)
+        self.assertEqual({a["color"] for a in batch["attempts"]}, {"red", "blue"})
+        self.assertEqual(batch["state"], "needs_review")
+        self.assertEqual(sum(t["state"] == "completed" for t in batch["targets"]), 2)
 
-        self.coordinator.step()
-        self.coordinator.step()
-        self.assertEqual(len(self.transport.scans), 3)
-        self.assertEqual([cmd.bin_id for cmd in self.transport.commands if cmd.action == "sort"],
-                         ["harmful", "recyclable"])
-
-        self.coordinator.step()
-        self.coordinator.step()
-        batch = self.queries.batch(self.batch_id)
-        green = next(target for target in batch["targets"] if target["color"] == "green")
-        self.assertEqual(batch["state"], "completed_with_skips")
-        self.assertEqual(green["state"], "skipped")
-        self.assertEqual(green["scan_id"], self.transport.scans[-1])
-
-    def test_low_score_gets_one_recheck_without_motion_adoption(self):
-        original = self.transport.scanner.inference
-
+    def test_low_score_neither_confirms_absence_nor_triggers_retry(self):
+        self.start()
+        self.transport.keep = True
+        self.run_steps(1)
         def low(tensor):
+            rows = self.transport.infer(tensor)
+            rows[:, :, 4] = 0.3
+            return rows
+        self.transport.scanner.inference = low
+        batch = self.run_steps(4)
+        self.assertEqual(batch["state"], "needs_review")
+        self.assertEqual(batch["targets"][0]["state"], "unknown")
+        self.assertEqual(len(batch["attempts"]), 1)
+
+    def test_weak_frame_resets_consecutive_absence(self):
+        self.start()
+        self.run_steps(2)
+        self.transport.colors = ["red"]
+        original = self.transport.scanner.inference
+        def weak(tensor):
             rows = original(tensor)
             rows[:, :, 4] = 0.3
             return rows
+        self.transport.scanner.inference = weak
+        batch = self.run_steps(1)
+        self.assertEqual(batch["attempts"][0]["clear_count"], 0)
+        self.transport.colors = []
+        self.assertEqual(self.run_steps(1)["state"], "running")
+        self.assertEqual(self.run_steps(1)["state"], "completed")
 
-        self.transport.scanner.inference = low
+    def test_y_tie_uses_score_not_request_order(self):
+        self.start(("red", "green"))
+        self.transport.colors = ["red", "green"]
+        def scores(tensor):
+            rows = self.transport.infer(tensor)
+            rows[0, 0, 4] = 0.7
+            return rows
+        self.transport.scanner.inference = scores
+        self.assertEqual(self.run_steps(1)["attempts"][0]["color"], "green")
+
+    def test_reappearance_revokes_success_and_reselects(self):
+        self.start(("red", "green"))
+        self.transport.colors = ["red"]
+        self.run_steps(3)
+        self.transport.colors = ["red", "green"]
+        batch = self.run_steps(6)
+        self.assertEqual(batch["state"], "completed")
+        self.assertEqual([a["color"] for a in batch["attempts"]].count("red"), 2)
+        self.assertTrue(any("重新出现" in e["reason"] for e in batch["events"]))
+
+    def test_interrupted_verification_cannot_mark_success_or_replay(self):
         self.start()
-        for _ in range(3):
-            self.coordinator.step()
-        self.assertEqual(
-            self.queries.batch(self.batch_id)["state"], "completed_with_skips"
-        )
+        self.run_steps(2)
+        self.stop()
+        batch = self.run_steps(2)
+        self.assertEqual(batch["state"], "stopped")
+        self.assertEqual(batch["targets"][0]["state"], "unknown")
         self.assertEqual(len(self.transport.scans), 2)
-        self.assertTrue(all(c.action == "observe" for c in self.transport.commands))
 
     def test_same_color_ambiguity_requires_review(self):
         original = self.transport.scanner.inference
@@ -384,7 +466,7 @@ class CoordinatorTests(unittest.TestCase):
         for _ in range(3):
             self.coordinator.step()
         batch = self.queries.batch(self.batch_id)
-        self.assertEqual(batch["state"], "completed_with_skips")
+        self.assertEqual(batch["state"], "needs_review")
         self.assertLess(batch["latest_scan"]["detections"][0]["bbox_px"][0], 0)
         self.assertTrue(all(c.action == "observe" for c in self.transport.commands))
 
@@ -507,7 +589,7 @@ class CoordinatorTests(unittest.TestCase):
     def test_terminal_before_submission_ack_does_not_regress(self):
         self.start()
         self.transport.early_result = True
-        for _ in range(2):
+        for _ in range(3):
             self.coordinator.step()
         self.assertEqual(self.coordinator.fault, "")
         self.assertEqual(self.queries.batch(self.batch_id)["state"], "completed")

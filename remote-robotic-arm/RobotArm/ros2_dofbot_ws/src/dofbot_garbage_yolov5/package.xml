@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>dofbot_garbage_yolov5</name>
+  <version>0.1.0</version>
+  <description>Course task 17: YOLOv5 arbitrary-position block sorting.</description>
+  <maintainer email="drowned-fish396@users.noreply.github.com">drowned-fish396</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_python</buildtool_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>dofbot_info</exec_depend>
+  <exec_depend>dofbot_moveit</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+  <test_depend>python3-pytest</test_depend>
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

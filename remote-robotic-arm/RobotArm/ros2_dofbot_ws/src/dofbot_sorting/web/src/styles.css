@@ -978,14 +978,6 @@ td,
   opacity: .55;
   cursor: not-allowed;
 }
-.color-order li {
-  padding: 3px 0;
-}
-.color-order li > div {
-  display: inline-flex;
-  gap: 12px;
-  margin-left: 12px;
-}
 .target-entry {
   border-bottom: 1px solid #e0e5ea;
   border-radius: 4px;

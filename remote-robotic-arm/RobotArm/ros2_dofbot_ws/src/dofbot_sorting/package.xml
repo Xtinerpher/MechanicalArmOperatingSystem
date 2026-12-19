@@ -8,6 +8,7 @@
   <license>TODO: License declaration</license>
 
   <depend>dofbot_info</depend>
+  <exec_depend>dofbot_garbage_yolov5</exec_depend>
   <exec_depend>action_msgs</exec_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>std_srvs</exec_depend>

@@ -21,6 +21,7 @@ class RosGateway:
         self.capacity = BoundedSemaphore(max_pending)
         self.lock = Lock()
         self.pending = set()
+        self.device_sample = self.device_event = None
         self.preview = None
         self.motion_display = None
         self.started, self.closed = False, False
@@ -41,7 +42,7 @@ class RosGateway:
         try:
             rclpy.init(context=self.context)
             self.node = Node("sorting_web_client", context=self.context, namespace=self.namespace)
-            definitions = {"control": (BatchControl, "batch_control"), "resolve": (ControlRequestResolve, "control_request_resolve"),
+            definitions = {"device": (BatchControl, "device_control"), "control": (BatchControl, "batch_control"), "resolve": (ControlRequestResolve, "control_request_resolve"),
                            "request_status": (ControlRequestStatus, "control_request_status"), "session": (ControlSession, "control_session"),
                            "readiness": (RuntimeReadiness, "runtime_readiness"), "heartbeat": (SessionHeartbeat, "session_heartbeat")}
             self.types = {key: value[0] for key, value in definitions.items()}
@@ -53,6 +54,7 @@ class RosGateway:
             self.node.create_subscription(
                 CompressedImage, "camera_preview", self._preview_received,
                 QoSProfile(depth=1, reliability=qos_profile_sensor_data.reliability))
+            self.node.create_subscription(String, "device_samples", self._device_received, 30)
             self.node.create_subscription(String, "motion_display", self._motion_received, 10)
             self.executor = SingleThreadedExecutor(context=self.context)
             self.executor.add_node(self.node)
@@ -62,6 +64,33 @@ class RosGateway:
         except BaseException:
             self.close()
             raise
+
+    def _device_received(self, message):
+        data = json.loads(message.data)
+        if data['kind'] == 'sample':
+            self.device_sample = data
+        else:
+            if data['kind'] == 'settle':
+                self.device_event = '角度偏差超过容差，等待稳定后复读'
+            else:
+                name = f"J{data['joint']} 回读" if data['kind'] == 'read' else f"寄存器 0x{data['register']:02x} 写入"
+                result = data.get('error') or '恢复成功'
+                self.device_event = f"{name} 第 {data['attempt']} 次：{result}"
+            if data.get('error'):
+                self.device_sample = None
+
+    def device_status(self):
+        data = self.device_sample
+        now = time.monotonic_ns()
+        return {'sample': data if data and 0 <= now-data['at'] < 4_000_000_000 else None,
+                'event': self.device_event or ''}
+
+    def device_control(self, sid, action, ticket, request_id):
+        result = self._call('device', dict(session_id=sid, action=action, request_id=request_id,
+                            review_note=ticket, batch_id=str(time.monotonic_ns())))
+        if result.request_id != request_id:
+            raise BackendError('invalid_upstream', 'device outcome unknown', 503)
+        return dict(accepted=result.accepted, reason=result.reason, request_id=request_id)
 
     def _preview_received(self, message):
         stamp = message.header.stamp
@@ -110,7 +139,7 @@ class RosGateway:
             raise BackendError("coordinator_unavailable", "ROS gateway unavailable; reconcile pending control", 503, request_id)
         future, signal, client = None, Event(), self.clients[name]
         try:
-            deadline = time.monotonic() + self.timeout
+            deadline = time.monotonic() + (18 if name == "device" else self.timeout)
             if not client.wait_for_service(timeout_sec=max(0, deadline - time.monotonic())):
                 raise BackendError("coordinator_unavailable", "ROS service unavailable; reconcile pending control", 503, request_id)
             with self.lock:

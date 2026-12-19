@@ -1,6 +1,6 @@
 """SQLite writer for coordination, and separate short-lived read-only queries.
 
-No constructor creates a database. Only initialize_database may install schema v1.
+No constructor creates a database. Only initialize_database may install schema v2.
 Connections belong to one operation/thread; notifications belong after commit.
 """
 
@@ -46,8 +46,9 @@ class Database:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute(f"PRAGMA busy_timeout={int(self.busy_timeout_ms)}")
-            if conn.execute("PRAGMA user_version").fetchone()[0] != 1:
-                raise sqlite3.OperationalError("database schema version must be 1; offline operator action required")
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version != 2 and (write or version != 1):
+                raise sqlite3.OperationalError("use a new version 2 database for coordination; version 1 is read-only")
             if write:
                 if conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
                     raise sqlite3.OperationalError("database must use WAL")
@@ -89,6 +90,20 @@ class Queries(Database):
         result = {key: row[key] for key in (
             "batch_id", "state", "phase", "started_at", "updated_at", "ended_at", "reason", "review_note", "revision")}
         result["expected_colors"] = json.loads(row["expected_colors"])
+        if "missing_count" in row.keys():
+            result["missing_count"] = row["missing_count"]
+            result["machine_reason"] = row["machine_reason"]
+            result["max_attempts"] = max(3, 2 * len(result["expected_colors"]))
+            result["attempts"] = []
+            for attempt in conn.execute(
+                "SELECT a.*,m.target_id,m.state AS motion_result,m.phase,m.reason,m.created_at AS started_at,"
+                "m.parameters_json,t.color,d.score FROM grasp_attempts a JOIN motions m USING(command_id,batch_id) "
+                "JOIN targets t USING(target_id,batch_id) LEFT JOIN detections d "
+                "ON d.scan_id=a.before_scan_id AND d.detection_id=a.detection_id "
+                "WHERE a.batch_id=? ORDER BY a.attempt_no", (row["batch_id"],)):
+                item = dict(attempt)
+                item["pick_mm"] = json.loads(item.pop("parameters_json"))["pick_mm"]
+                result["attempts"].append(item)
         result["has_anomaly"] = bool(row["has_anomaly"])
         result["targets"] = [dict(t) for t in conn.execute(
             "SELECT target_id,color,state,reason,recheck_count,scan_id,command_id FROM targets WHERE batch_id=? ORDER BY target_id",
@@ -99,7 +114,7 @@ class Queries(Database):
         result["latest_scan"] = cls._scan(conn, conn.execute(
             "SELECT * FROM scans WHERE batch_id=? ORDER BY requested_at DESC,scan_id DESC LIMIT 1",
             (row["batch_id"],)).fetchone())
-        motion = conn.execute("SELECT phase FROM motions WHERE batch_id=? ORDER BY created_at DESC,command_id DESC LIMIT 1",
+        motion = conn.execute("SELECT phase FROM motions WHERE batch_id=? AND submission!='terminal' LIMIT 1",
                               (row["batch_id"],)).fetchone()
         result["action_detail"] = motion["phase"] if motion else ""
         return result
@@ -231,6 +246,19 @@ class Store(Database):
         if state == "stopped" and conn.execute(
                 "SELECT 1 FROM motions WHERE batch_id=? AND submission!='terminal'", (batch_id,)).fetchone():
             raise ValueError("cannot stop while an action is unresolved")
+        if state in ("needs_review", "stopped"):
+            # A finished motion without two valid post-frames is not a verified pick.
+            for attempt in conn.execute(
+                    "SELECT m.target_id,a.command_id,a.after_scan_id FROM grasp_attempts a JOIN motions m USING(command_id) "
+                    "WHERE a.batch_id=? AND a.verification='checking'", (batch_id,)).fetchall():
+                note = "视觉复核中断，结果待核对"
+                conn.execute("UPDATE grasp_attempts SET verification='unknown',ended_at=? WHERE command_id=?",
+                             (now, attempt["command_id"]))
+                conn.execute("UPDATE targets SET state='unknown',reason=? WHERE target_id=?", (note, attempt["target_id"]))
+                Store.event(conn, batch_id, "unknown", note, target_id=attempt["target_id"],
+                            command_id=attempt["command_id"], scan_id=attempt["after_scan_id"])
+        if state == "needs_review" and old["state"] != "needs_review":
+            conn.execute("UPDATE batches SET machine_reason=? WHERE batch_id=?", (reason, batch_id))
         ended = now if state not in OPEN_STATES else None
         phase = old["phase"] if state in ("running", "stopping") else None
         conn.execute("UPDATE batches SET state=?,phase=?,reason=?,review_note=?,ended_at=?,updated_at=?,"
@@ -341,6 +369,84 @@ class Store(Database):
             conn.execute("UPDATE batches SET phase=?,revision=revision+1,updated_at=? WHERE batch_id=?", (phase, now, batch_id))
             self.event(conn, batch_id, "running", phase=phase, occurred_at=now)
 
+    def assess_frame(self, batch, scan_id, reliable, weak):
+        """Apply one archived frame before selecting another command under the control lock."""
+        batch_id = batch["batch_id"]
+        now = utc_now()
+        with self.connection(write=True) as conn:
+            def update(target, state, note):
+                conn.execute("UPDATE targets SET state=?,reason=?,scan_id=? WHERE target_id=?",
+                             (state, note, scan_id, target["target_id"]))
+                self.event(conn, batch_id, state, note, target_id=target["target_id"], scan_id=scan_id,
+                           command_id=target["command_id"], phase="recognizing")
+                target["state"] = state
+
+            def progress(missing):
+                conn.execute("UPDATE batches SET missing_count=?,revision=revision+1,updated_at=? WHERE batch_id=?",
+                             (missing, now, batch_id))
+
+            def wait_for_evidence(reason):
+                missing = batch["missing_count"] + 1
+                progress(missing)
+                self.event(conn, batch_id, "running", f"{reason}（{missing}/3）", scan_id=scan_id, phase="recognizing")
+                if missing >= 3:
+                    prefix = "累计 3 次" if reason == "无法可靠复核目标" else "连续 3 次扫描"
+                    self.change_batch(conn, batch_id, "needs_review", prefix + reason)
+
+            targets = batch["targets"]
+            for target in targets:
+                if target["state"] == "completed" and target["color"] in reliable:
+                    update(target, "pending", "已复核的颜色重新出现，重新定位")
+
+            checking = next((t for t in targets if t["state"] == "processing"), None)
+            if checking:
+                attempt = batch["attempts"][-1]
+                if (attempt["verification"] != "checking" or attempt["command_id"] != checking["command_id"]
+                        or scan_id in (attempt["before_scan_id"], attempt["after_scan_id"])):
+                    raise ValueError("uncorrelated or repeated verification frame")
+                color = checking["color"]
+                clear = 0 if color in reliable or color in weak else attempt["clear_count"] + 1
+                if color in reliable:
+                    verdict, state, note = "visible", "pending", "抓后仍检出，等待重新选择"
+                elif clear == 2:
+                    verdict, state, note = "passed", "completed", "连续两次未检出，视觉复核通过"
+                else:
+                    verdict, state = "checking", "processing"
+                    note = "视觉复核 1/2，等待第二帧" if clear else "同色候选置信度不足，继续复核"
+                conn.execute("UPDATE grasp_attempts SET verification=?,after_scan_id=?,clear_count=?,ended_at=? "
+                             "WHERE command_id=?", (verdict, scan_id, clear, None if verdict == "checking" else now,
+                                                   attempt["command_id"]))
+                update(checking, state, note)
+                if verdict == "checking":
+                    if not clear:
+                        wait_for_evidence("无法可靠复核目标")
+                    # A single clear frame cannot erase previous inconclusive checks:
+                    # weak/clear alternation must not scan forever.
+                    return False
+
+            pending = [t for t in targets if t["state"] == "pending"]
+            suspect = [t for t in targets if t["state"] == "completed" and t["color"] in weak]
+            if suspect:
+                if batch["missing_count"] >= 2:
+                    for target in suspect:
+                        update(target, "unknown", "疑似重新出现，无法确认最终结果")
+                wait_for_evidence("已复核颜色疑似重新出现")
+                return False
+            if not pending:
+                progress(0)
+                self.change_batch(conn, batch_id, "completed", "全部目标视觉复核通过")
+                return False
+            if len(batch["attempts"]) >= batch["max_attempts"]:
+                for target in pending:
+                    update(target, "failed" if target["command_id"] else "skipped", "达到批次抓取次数上限")
+                self.change_batch(conn, batch_id, "needs_review", "达到抓取次数上限，仍有未完成目标")
+                return False
+            if not any(t["color"] in reliable for t in pending):
+                wait_for_evidence("未可靠检出待抓目标")
+                return False
+            progress(0)
+            return True
+
     def record_recheck(self, batch_id, target_id, scan_id, *, reason="target requires recheck"):
         with self.connection(write=True) as conn:
             row = conn.execute("SELECT t.*,b.state AS batch_state FROM targets t JOIN batches b USING(batch_id) "
@@ -381,7 +487,7 @@ class Store(Database):
             skipped = conn.execute("SELECT 1 FROM targets WHERE batch_id=? AND state='skipped'", (batch_id,)).fetchone()
             self.change_batch(conn, batch_id, "completed_with_skips" if skipped else "completed", "all expected targets resolved")
 
-    def prepare_motion(self, batch_id, command_id, action, *, target_id=None, scan_id=None, parameters=None):
+    def prepare_motion(self, batch_id, command_id, action, *, target_id=None, scan_id=None, parameters=None, detection_id=None):
         parameters = parameters or {}
         if action not in ("observe", "sort"):
             raise ValueError("invalid motion action")
@@ -406,8 +512,15 @@ class Store(Database):
                          "VALUES(?,?,?,?,?,?,'prepared',?,?)",
                          (identifier(command_id), batch_id, target_id, scan_id, action, canonical(parameters), now, now))
             if target_id:
-                conn.execute("UPDATE targets SET state='processing',scan_id=?,command_id=? WHERE target_id=?", (scan_id, command_id, target_id))
-                self.event(conn, batch_id, "processing", target_id=target_id, scan_id=scan_id, command_id=command_id)
+                count = conn.execute("SELECT count(*) FROM grasp_attempts WHERE batch_id=?", (batch_id,)).fetchone()[0]
+                total = conn.execute("SELECT count(*) FROM targets WHERE batch_id=?", (batch_id,)).fetchone()[0]
+                if count >= max(3, 2 * total):
+                    raise ValueError("grasp budget exhausted")
+                conn.execute("INSERT INTO grasp_attempts(command_id,batch_id,attempt_no,before_scan_id,detection_id) "
+                             "VALUES(?,?,?,?,?)", (command_id, batch_id, count + 1, scan_id, detection_id))
+                conn.execute("UPDATE targets SET state='processing',reason='',scan_id=?,command_id=? WHERE target_id=?",
+                             (scan_id, command_id, target_id))
+                self.event(conn, batch_id, "processing", f"第 {count + 1}/{max(3, 2 * total)} 次抓取", target_id=target_id, scan_id=scan_id, command_id=command_id)
             conn.execute("UPDATE batches SET revision=revision+1,updated_at=? WHERE batch_id=?", (now, batch_id))
 
     def motion_stage(self, command_id, stage):
@@ -433,10 +546,19 @@ class Store(Database):
                 return
             conn.execute("UPDATE motions SET submission='terminal',state=?,reason=?,phase=?,error_code=?,updated_at=? WHERE command_id=?",
                          (state, reason, phase, error_code, utc_now(), command_id))
-            if row["target_id"]:
-                conn.execute("UPDATE targets SET state=?,reason=? WHERE target_id=?", (state, reason, row["target_id"]))
-                self.event(conn, row["batch_id"], state, reason, target_id=row["target_id"], scan_id=row["scan_id"], command_id=command_id)
             batch = conn.execute("SELECT * FROM batches WHERE batch_id=?", (row["batch_id"],)).fetchone()
+            if row["target_id"]:
+                verdict, target_state, note = state, state, reason
+                if state == "completed":
+                    if batch["state"] == "running":
+                        verdict, target_state, note = "checking", "processing", "动作结束，等待视觉复核"
+                    else:
+                        verdict, target_state, note = "unknown", "unknown", "动作结束，未进行视觉复核"
+                conn.execute("UPDATE grasp_attempts SET verification=?,ended_at=? WHERE command_id=?",
+                             (verdict, None if verdict == "checking" else utc_now(), command_id))
+                conn.execute("UPDATE targets SET state=?,reason=? WHERE target_id=?", (target_state, note, row["target_id"]))
+                self.event(conn, row["batch_id"], target_state, note, target_id=row["target_id"],
+                           scan_id=row["scan_id"], command_id=command_id)
             if state in ("failed", "unknown") and batch["state"] in ("running", "stopping"):
                 self.change_batch(conn, row["batch_id"], "needs_review", reason)
             elif batch["state"] == "stopping":
@@ -447,7 +569,8 @@ class Store(Database):
                              (utc_now(), int(state in ("failed", "unknown")), row["batch_id"]))
 
     def motion_feedback(self, command_id, state, phase):
-        phases = ("approaching", "gripping", "lifting", "transferring", "releasing", "returning_to_observe")
+        phases = {"approaching": "接近目标", "gripping": "夹取", "lifting": "抬升",
+                  "transferring": "转移", "releasing": "释放", "returning_to_observe": "返回观察位"}
         if state not in ("accepted", "running") or (phase and phase not in phases):
             raise ValueError("invalid motion feedback")
         with self.connection(write=True) as conn:
@@ -456,7 +579,12 @@ class Store(Database):
                 raise ValueError("feedback requires a sent nonterminal action")
             if row["state"] == "running" and state == "accepted":
                 return  # Delayed acknowledgment must not regress running feedback.
+            if row["phase"] and (not phase or list(phases).index(phase) <= list(phases).index(row["phase"])):
+                return
             now = utc_now()
+            if row["target_id"] and phase:
+                self.event(conn, row["batch_id"], "processing", phases[phase], target_id=row["target_id"],
+                           scan_id=row["scan_id"], command_id=command_id, phase="executing", occurred_at=now)
             conn.execute("UPDATE motions SET state=?,phase=?,updated_at=? WHERE command_id=?", (state, phase, now, command_id))
             conn.execute("UPDATE batches SET revision=revision+1,updated_at=? WHERE batch_id=?", (now, row["batch_id"]))
 
@@ -472,8 +600,12 @@ class Store(Database):
                     conn.execute("UPDATE motions SET submission='terminal',state=?,reason=?,error_code='restart',updated_at=? WHERE command_id=?",
                                  ("unknown" if sent else "failed", reason, utc_now(), motion["command_id"]))
                     if motion["target_id"]:
+                        conn.execute("UPDATE grasp_attempts SET verification=?,ended_at=? WHERE command_id=?",
+                                     ("unknown" if sent else "cancelled", utc_now(), motion["command_id"]))
                         state = "unknown" if sent else "skipped"
                         conn.execute("UPDATE targets SET state=?,reason=? WHERE target_id=? AND state='processing'", (state, reason, motion["target_id"]))
                         self.event(conn, batch_id, state, reason, target_id=motion["target_id"], command_id=motion["command_id"], scan_id=motion["scan_id"])
+                if batch["state"] == "needs_review":
+                    continue  # Preserve the machine verdict across operator restarts.
                 self.skip_pending(conn, batch_id, "restart: remaining target never sent")
                 self.change_batch(conn, batch_id, "needs_review", "coordinator restarted; inspect before closing")

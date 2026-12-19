@@ -73,7 +73,7 @@ class RosTransport:
                 {
                     "detection_id": d.detection_id,
                     "color": d.color,
-                    "bbox_px": list(d.bbox_px),
+                    "bbox_px": [int(coordinate) for coordinate in d.bbox_px],
                     "score": d.score,
                 }
                 for d in response.detections
@@ -145,6 +145,8 @@ class RosProbes:
         self.vision_client = self.client.node.create_client(
             Trigger, "/sorting/vision_ready"
         )
+        from dofbot_info.srv import BatchControl
+        self.device_client = self.client.node.create_client(BatchControl, '/sorting/service_pose')
         self.motion_client = self.client.node.create_client(
             Trigger, "/sorting/motion_ready"
         )

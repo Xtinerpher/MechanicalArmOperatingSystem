@@ -67,7 +67,7 @@ class BatchCoordinator:
                 self.store.change_batch(conn, batch_id, "needs_review", reason)
 
     def step(self):
-        """Process at most one target, or one dedicated recheck, per call."""
+        """Archive one fresh frame and dispatch at most one sort per call."""
         if self.fault or not self._worker.acquire(blocking=False):
             return False
         batch_id = None
@@ -78,12 +78,6 @@ class BatchCoordinator:
                 if not batch or batch["state"] != "running":
                     return False
                 batch_id = batch["batch_id"]
-                pending = [t for t in batch["targets"] if t["state"] == "pending"]
-                if not pending:
-                    self.store.finish_batch(batch_id)
-                    return True
-                order = {color: index for index, color in enumerate(batch["expected_colors"])}
-                target = min(pending, key=lambda t: (t["recheck_count"], order[t["color"]]))
                 self.store.set_phase(batch_id, "observing")
             observe_command_id = uuid4().hex
             if not self._motion(batch_id, MotionCommand(observe_command_id, "observe")):
@@ -135,41 +129,43 @@ class BatchCoordinator:
                         batch_id, "scan does not match the configured model/calibration"
                     )
                     return True
-                self.store.set_phase(batch_id, "locating")
-                matches = [
-                    d for d in response["detections"] if d["color"] == target["color"]
-                ]
-                reliable = [match for match in matches if match["score"] >= self.threshold]
-                if len(reliable) > 1:
-                    self._review(batch_id, "multiple reliable candidates of the expected color")
+                reliable, weak = {}, set()
+                for detection in response["detections"]:
+                    color = detection["color"]
+                    if color not in batch["expected_colors"]:
+                        continue
+                    if detection["score"] < self.threshold:
+                        weak.add(color)
+                    elif color in reliable:
+                        self._review(batch_id, "multiple reliable candidates of the expected color: " + color)
+                        return True
+                    else:
+                        reliable[color] = detection
+                if not self.store.assess_frame(batch, scan_id, reliable, weak):
                     return True
-                reason = "candidate confidence below adoption threshold" if matches else "expected color missing"
-                point = None
-                if reliable:
+                self.store.set_phase(batch_id, "locating")
+                candidates = []
+                for target in batch["targets"]:
+                    color = target["color"]
+                    if target["state"] != "pending" or color not in reliable:
+                        continue
+                    detection = reliable[color]
                     try:
-                        point = self.localizer.localize(
-                            reliable[0]["bbox_px"], response["image_space"]
-                        )
+                        point = self.localizer.localize(detection["bbox_px"], response["image_space"])
                     except CalibrationError as error:
                         self._review(batch_id, "calibration error: " + str(error))
                         return True
-                    except LocalizationError as error:
-                        reason = str(error)
-                if point is None:
-                    if target["recheck_count"]:
-                        self.store.skip_target(
-                            batch_id, target["target_id"], reason, scan_id=scan_id
-                        )
-                    else:
-                        self.store.record_recheck(
-                            batch_id, target["target_id"], scan_id, reason=reason
-                        )
+                    except LocalizationError:
+                        continue
+                    candidates.append((point.y, -detection["score"], color, point, target["target_id"]))
+                if not candidates:
+                    self._review(batch_id, "当前可见目标均无法安全定位")
                     return True
+                _, _, color, point, target_id = min(candidates)
                 self.store.set_phase(batch_id, "executing")
-            command = MotionCommand(uuid4().hex, "sort", point, COLORS[target["color"]])
-            self._motion(
-                batch_id, command, target_id=target["target_id"], scan_id=scan_id
-            )
+            command = MotionCommand(uuid4().hex, "sort", point, COLORS[color])
+            self._motion(batch_id, command, target_id=target_id, scan_id=scan_id,
+                         detection_id=reliable[color]["detection_id"])
             return True
         except Exception as error:
             # A storage/commit failure must stop the worker even if no review can
@@ -181,7 +177,7 @@ class BatchCoordinator:
         finally:
             self._worker.release()
 
-    def _motion(self, batch_id, command, *, target_id=None, scan_id=None):
+    def _motion(self, batch_id, command, *, target_id=None, scan_id=None, detection_id=None):
         with self.control.lock:
             if not self._running(batch_id):
                 return False
@@ -197,6 +193,7 @@ class BatchCoordinator:
                 target_id=target_id,
                 scan_id=scan_id,
                 parameters=parameters,
+                detection_id=detection_id,
             )
             self.store.motion_stage(command.command_id, "sending")
 

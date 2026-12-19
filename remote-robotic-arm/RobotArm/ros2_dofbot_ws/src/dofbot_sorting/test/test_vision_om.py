@@ -61,6 +61,13 @@ class OmModelTests(unittest.TestCase):
         self.sdk.start()
         self.addCleanup(self.sdk.stop)
 
+    def test_task17_warmup_runs_three_zero_frames_before_serving(self):
+        with OmModel(self.path, (2, 2)) as model:
+            model.warmup()
+            self.assertEqual(len(self.feeds), 3)
+            self.assertTrue(all(not frame.any() for frame in self.feeds))
+        self.assertEqual(len(self.releases), 1)
+
     def test_fp32_application_tensor_uses_contiguous_fp16_native_io_and_finalizes_once(self):
         model = OmModel(self.path, (2, 2))
         source = (np.arange(12, dtype=np.float32).reshape(1, 3, 2, 2) / 16)[:, :, :, ::-1]

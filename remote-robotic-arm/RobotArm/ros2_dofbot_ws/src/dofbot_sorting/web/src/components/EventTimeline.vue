@@ -21,6 +21,7 @@ const events = computed(() =>
 function title(event: Batch["events"][number]) {
   if (event.scope === "target") {
     const t = props.batch.targets.find((t) => t.target_id === event.target_id);
+    if (props.batch.attempts && event.state === "completed" && t) return `${colorInfo(t.color).name} · 抓取成功`;
     return `${t ? colorInfo(t.color).name : "目标"} · ${TARGET_LABELS[event.state as keyof typeof TARGET_LABELS] || event.state}`;
   }
   return event.phase ? PHASE_LABELS[event.phase] : event.state;

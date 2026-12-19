@@ -45,12 +45,23 @@ class VisionConfig:
             validate_size(model_size)
             validate_threshold(data["candidate_threshold"])
             validate_threshold(data["nms_iou_threshold"])
+            board = None
+            if "task17_board" in data:
+                from dofbot_garbage_yolov5.geometry import BoardCoordinates, TopFaceParallax
+
+                params = dict(data["task17_board"])
+                parallax = dict(params.pop("parallax"))
+                if (parallax.pop("observation_xy") + [0, 0, 90] != joints
+                        or raw_size != (640, 480) or "pixel_to_base" in data):
+                    raise CalibrationError("Task 17 camera or observation does not match the fitted board")
+                board = BoardCoordinates(**params, parallax=TopFaceParallax(**parallax))
             calibration = Calibration(
                 image_space=data["image_space"], image_size=tuple(data["image_size"]),
                 version=data["calibration_version"],
-                homography=tuple(tuple(row) for row in data["pixel_to_base"]),
+                homography=None if board else tuple(tuple(row) for row in data["pixel_to_base"]),
+                board=board,
                 workspace_mm=tuple(data["workspace_mm"]), z_mm=data["z_mm"],
-                unit_scale_to_mm=data["unit_scale_to_mm"],
+                unit_scale_to_mm=1000 if board else data["unit_scale_to_mm"],
             )
             checked_homography(data["raw_to_image"])
             return cls(calibration, raw_size, np.asarray(data["raw_to_image"], dtype=np.float64),

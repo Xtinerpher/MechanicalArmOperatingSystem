@@ -136,7 +136,7 @@ class StorageTests(BackendFixture):
             self.store.motion_result("command1", "unknown", reason="late timeout")
         CoordinatorControl(self.store)
         final = self.queries.batch(batch_id)
-        self.assertEqual(next(t["state"] for t in final["targets"] if t["target_id"] == target["target_id"]), "completed")
+        self.assertEqual(next(t["state"] for t in final["targets"] if t["target_id"] == target["target_id"]), "unknown")
         self.assertEqual(final["state"], "needs_review")
 
     def test_wal_reader_sees_one_revision_during_committed_writer_updates(self):

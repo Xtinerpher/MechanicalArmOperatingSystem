@@ -36,7 +36,7 @@ const pages = computed(() =>
 );
 function counts(batch: HistoryPage["items"][number]) {
   const c = countResults(batch.targets);
-  return `动作完成 ${c.completed} · 失败 ${c.failed} · 跳过 ${c.skipped} · 未知 ${c.unknown}`;
+  return `${batch.attempts ? "抓取成功" : "动作完成"} ${c.completed} · 失败 ${c.failed} · 跳过 ${c.skipped} · 未知 ${c.unknown}`;
 }
 async function load() {
   const seq = ++sequence;
