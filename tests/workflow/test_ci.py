@@ -79,6 +79,7 @@ class ChangeSelectionTests(unittest.TestCase):
 
     def test_sorting_interfaces_application_dependencies_and_tools_select_ros(self):
         for path in [
+            'requirements-backend-test.txt',
             'remote-robotic-arm/RobotArm/Camera_Cal/config/dp.bin',
             'remote-robotic-arm/RobotArm/Camera_Cal/config/XYT_config.txt',
             'remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_garbage_yolov5/package.xml',

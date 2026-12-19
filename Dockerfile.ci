@@ -5,11 +5,14 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive ROS_DISTRO=humble
 RUN apt-get update && apt-get install -y --no-install-recommends \
       python3-colcon-common-extensions python3-rosdep python3-yaml \
-      python3-setuptools \
+      python3-setuptools python3-pip \
       ros-humble-xacro ros-humble-robot-state-publisher \
       ros-humble-joint-state-publisher \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /project
+COPY requirements-backend-test.txt ./
+COPY remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_sorting/requirements-web.txt remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_sorting/
+RUN python3 -m pip install --no-cache-dir --target /opt/backend-test -r requirements-backend-test.txt
 COPY ci/ros-schema /opt/ros-schema
 RUN cd /opt/ros-schema && sha256sum --check SHA256SUMS
 ENV XML_CATALOG_FILES=/opt/ros-schema/catalog.xml
@@ -30,4 +33,5 @@ COPY remote-robotic-arm/RobotArm/Camera_Cal/config/XYT_config.txt \
      remote-robotic-arm/RobotArm/Camera_Cal/config/dp.bin /Camera_Cal/config/
 COPY scripts/ci /project/scripts/ci
 COPY remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_moveit /model/dofbot_moveit
+ENV PYTHONPATH=/opt/backend-test
 CMD ["bash", "scripts/ci/ros_checks.sh"]

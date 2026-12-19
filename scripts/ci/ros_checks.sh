@@ -17,6 +17,16 @@ packages=(dofbot_info dofbot_garbage_yolov5 dofbot_sorting)
 colcon build --packages-select "${packages[@]}" --event-handlers console_direct+ 2>&1 | tee /artifacts/build.log
 source install/setup.bash
 colcon test --packages-select "${packages[@]}" --event-handlers console_direct+ 2>&1 | tee /artifacts/test.log
+# A module-level SkipTest can end collection without failing colcon.
+python3 - <<'PY'
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+reports = Path('build/dofbot_sorting').rglob('*.xml')
+if not any('test_task17' in case.get('classname', '') and case.find('skipped') is None
+           for report in reports for case in ET.parse(report).iter('testcase')):
+    raise SystemExit('Missing Task 17 sorting test execution')
+PY
 ros2 run dofbot_sorting sorting_smoke 2>&1 | tee /artifacts/app-smoke.log
 # Register only the model resources, not the legacy native-library executable.
 mkdir -p /model/share/ament_index/resource_index/packages

@@ -14,3 +14,4 @@
 !remote-robotic-arm/RobotArm/Camera_Cal/config/
 !remote-robotic-arm/RobotArm/Camera_Cal/config/dp.bin
 !remote-robotic-arm/RobotArm/Camera_Cal/config/XYT_config.txt
+!requirements-backend-test.txt
