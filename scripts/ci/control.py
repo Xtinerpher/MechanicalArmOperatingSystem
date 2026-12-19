@@ -6,7 +6,8 @@ from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
-ROS_INPUTS = ('remote-robotic-arm/RobotArm/ros2_dofbot_ws/', 'scripts/ci/', 'ci/',
+ROS_INPUTS = ('remote-robotic-arm/RobotArm/ros2_dofbot_ws/',
+              'remote-robotic-arm/RobotArm/Camera_Cal/config/', 'scripts/ci/', 'ci/',
               'tests/workflow/test_ci.py', 'tests/workflow/test_sorting_package.py',
               'Dockerfile.ci', '.dockerignore', '.github/workflows/ci.yml')
 

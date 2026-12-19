@@ -15,13 +15,17 @@ RUN cd /opt/ros-schema && sha256sum --check SHA256SUMS
 ENV XML_CATALOG_FILES=/opt/ros-schema/catalog.xml
 COPY remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_info /ws/src/dofbot_info
 COPY remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_sorting /ws/src/dofbot_sorting
+COPY remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_garbage_yolov5 /ws/src/dofbot_garbage_yolov5
+# The native MoveIt service runs only on Atlas; CI checks its model separately.
 RUN source /opt/ros/humble/setup.bash \
     && (test -f /etc/ros/rosdep/sources.list.d/20-default.list || rosdep init) \
     && rosdep update --rosdistro humble \
     && apt-get update \
-    && rosdep install --from-paths /ws/src --ignore-src --rosdistro humble -y \
+    && rosdep install --from-paths /ws/src --ignore-src --skip-keys dofbot_moveit --rosdistro humble -y \
     && dpkg-query -W > /ros-packages.txt \
     && rm -rf /var/lib/apt/lists/*
+COPY remote-robotic-arm/RobotArm/Camera_Cal/config/XYT_config.txt \
+     remote-robotic-arm/RobotArm/Camera_Cal/config/dp.bin /Camera_Cal/config/
 COPY scripts/ci /project/scripts/ci
 COPY remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_moveit /model/dofbot_moveit
 CMD ["bash", "scripts/ci/ros_checks.sh"]
