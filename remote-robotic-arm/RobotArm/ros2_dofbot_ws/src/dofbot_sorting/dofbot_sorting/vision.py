@@ -7,7 +7,7 @@ from enum import Enum
 from hashlib import sha256
 import math
 from threading import Lock
-from time import perf_counter
+from time import monotonic_ns, perf_counter
 from typing import Any, TYPE_CHECKING
 
 import cv2
@@ -119,10 +119,11 @@ class ScanResult:
 class VisionScanner:
     def __init__(self, camera: Callable[[], Image], inference: Callable[[Tensor], Tensor],
                  image_store: FileImageStore, *, config: "VisionConfig",
-                 model_version: str) -> None:
+                 model_version: str, verified_capture=None) -> None:
         if not model_version.strip():
             raise ValueError("model_version is required")
         self.camera = camera
+        self.verified_capture = verified_capture
         self.inference = inference
         self.image_store = image_store
         self.config = config
@@ -131,10 +132,11 @@ class VisionScanner:
 
     def scan(self, batch_id: str, scan_id: str) -> ScanResult:
         """Caller must confirm the calibrated observing pose before this call."""
+        requested_ns = monotonic_ns()
         with self._lock:
-            return self._scan(batch_id, scan_id)
+            return self._scan(batch_id, scan_id, requested_ns)
 
-    def _scan(self, batch_id: str, scan_id: str) -> ScanResult:
+    def _scan(self, batch_id: str, scan_id: str, requested_ns: int) -> ScanResult:
         started = perf_counter()
         config = self.config
         result = ScanResult(batch_id, scan_id, config.calibration.image_space,
@@ -151,9 +153,14 @@ class VisionScanner:
         stage = ScanStatus.CAPTURE_ERROR
         try:
             capture_start = perf_counter()
-            image = self.camera()
-            validate_image(image, config.raw_size)
-            result.captured_at = datetime.now(timezone.utc).isoformat()
+            if self.verified_capture is None:
+                image = self.camera()
+                validate_image(image, config.raw_size)
+                result.captured_at = datetime.now(timezone.utc).isoformat()
+            else:
+                capture_evidence = evidence["capture_evidence"] = {}
+                image, result.captured_at = self.verified_capture(
+                    batch_id, scan_id, requested_ns, capture_evidence)
             result.timings_ms["capture"] = (perf_counter() - capture_start) * 1000
             stage = ScanStatus.IMAGE_SAVE_ERROR
             save_start = perf_counter()

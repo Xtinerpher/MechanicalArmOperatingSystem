@@ -1,4 +1,4 @@
--- Version 1. Initialization is an explicit offline operation, never an HTTP side effect.
+-- Version 2. Initialization is an explicit offline operation, never an HTTP side effect.
 CREATE TABLE control_sessions (
     session_id TEXT PRIMARY KEY,
     epoch TEXT NOT NULL,
@@ -19,6 +19,8 @@ CREATE TABLE batches (
     updated_at TEXT NOT NULL,
     ended_at TEXT,
     reason TEXT NOT NULL DEFAULT '',
+    missing_count INTEGER NOT NULL DEFAULT 0 CHECK(missing_count BETWEEN 0 AND 3),
+    machine_reason TEXT NOT NULL DEFAULT '',
     review_note TEXT NOT NULL DEFAULT '',
     has_anomaly INTEGER NOT NULL DEFAULT 0 CHECK(has_anomaly IN (0,1)),
     revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>=1),
@@ -111,4 +113,22 @@ CREATE TABLE control_requests (
     batch_id TEXT REFERENCES batches(batch_id),
     created_at TEXT NOT NULL
 );
-PRAGMA user_version=1;
+-- One entry per sort, never per observe. Motion and detection metadata stay at source.
+CREATE TABLE grasp_attempts (
+    command_id TEXT PRIMARY KEY,
+    batch_id TEXT NOT NULL,
+    attempt_no INTEGER NOT NULL CHECK(attempt_no BETWEEN 1 AND 8),
+    before_scan_id TEXT NOT NULL,
+    detection_id TEXT,
+    after_scan_id TEXT,
+    clear_count INTEGER NOT NULL DEFAULT 0 CHECK(clear_count BETWEEN 0 AND 2),
+    verification TEXT NOT NULL DEFAULT 'moving' CHECK(verification IN
+        ('moving','checking','passed','visible','unknown','failed','cancelled')),
+    ended_at TEXT,
+    UNIQUE(batch_id,attempt_no), UNIQUE(batch_id,before_scan_id),
+    FOREIGN KEY(batch_id,command_id) REFERENCES motions(batch_id,command_id),
+    FOREIGN KEY(before_scan_id,detection_id) REFERENCES detections(scan_id,detection_id),
+    FOREIGN KEY(batch_id,after_scan_id) REFERENCES scans(batch_id,scan_id)
+);
+CREATE UNIQUE INDEX one_pending_check ON grasp_attempts(batch_id) WHERE verification IN ('moving','checking');
+PRAGMA user_version=2;

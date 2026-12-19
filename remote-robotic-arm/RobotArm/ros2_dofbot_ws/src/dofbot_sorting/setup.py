@@ -11,7 +11,7 @@ setup(
     package_data={"dofbot_sorting": ["schema.sql"]},
     data_files=[
         ("share/ament_index/resource_index/packages", ["resource/" + package_name]),
-        ("share/" + package_name, ["package.xml", "README.md", "VISION.md"]),
+        ("share/" + package_name, ["package.xml", "README.md", "VISION.md", "v4l2_capture.c"]),
         ("share/" + package_name + "/config", glob("config/*.json")),
     ],
     install_requires=["setuptools"],

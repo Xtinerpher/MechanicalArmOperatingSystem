@@ -1,0 +1,13 @@
+# Internal observation hold. All nanosecond values use the Atlas monotonic clock.
+string operation
+string batch_id
+string scan_id
+string observe_command_id
+string hold_id
+uint64 deadline_ns
+uint64 frame_read_ns
+---
+bool accepted
+string reason
+string hold_id
+string evidence_json

@@ -1,14 +1,26 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from "vue";
+import { nextTick, onBeforeUnmount, ref, useId, watch } from "vue";
 import { X } from "@lucide/vue";
 const props = defineProps<{ open: boolean; title: string; wide?: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 const dialog = ref<HTMLDialogElement | null>(null);
+const titleId = useId();
+let origin: HTMLElement | null = null;
 watch(
   () => props.open,
   (open) => {
-    if (open && !dialog.value?.open) dialog.value?.showModal();
-    else if (!open && dialog.value?.open) dialog.value?.close();
+    if (open && !dialog.value?.open) {
+      origin =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+      dialog.value?.showModal();
+    } else if (!open && dialog.value?.open) {
+      dialog.value?.close();
+      void nextTick(
+        () => origin?.isConnected && origin.focus({ preventScroll: true }),
+      );
+    }
   },
   { flush: "post" },
 );
@@ -30,13 +42,13 @@ onBeforeUnmount(() => dialog.value?.close());
     ref="dialog"
     class="dialog"
     :class="{ 'dialog-wide': wide }"
-    aria-labelledby="console-dialog-title"
+    :aria-labelledby="titleId"
     @cancel.prevent="emit('close')"
     @close="emit('close')"
     @click="backdrop"
   >
     <div class="dialog-head">
-      <h2 id="console-dialog-title">{{ title }}</h2>
+      <h2 :id="titleId">{{ title }}</h2>
       <button
         type="button"
         class="icon-button"

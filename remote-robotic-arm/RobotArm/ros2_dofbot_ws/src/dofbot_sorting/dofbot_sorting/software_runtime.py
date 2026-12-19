@@ -29,6 +29,7 @@ class SoftwareDevices:
         self.np, self.delay, self.scenario = np, delay, scenario
         self.colors = ["red", "green", "blue", "yellow"]
         self.batch_id = None
+        self.sort_count = 0
         self.lock = Lock()
         self.config = VisionConfig.load(vision_config)
         if self.config.data["kind"] != "synthetic":
@@ -53,7 +54,7 @@ class SoftwareDevices:
             30,
             1,
         )
-        self.actuator = DryRunActuator((90,) * 5)
+        self.actuator = DryRunActuator((90,) * 5, self.motion_config.gripper_open_deg)
         self.executor = MotionExecutor(self, self.actuator, self.motion_config)
 
     def capture(self):
@@ -70,18 +71,23 @@ class SoftwareDevices:
         }
         for i, color in enumerate(self.colors):
             x = 100 + i * 100
-            cv2.rectangle(image, (x - 20, 100), (x + 20, 140), colors[color], -1)
+            y = self._height(color)
+            cv2.rectangle(image, (x - 20, y - 20), (x + 20, y + 20), colors[color], -1)
         return image
+
+    @staticmethod
+    def _height(color):
+        return {"red": 300, "green": 180, "blue": 100, "yellow": 240}[color]
 
     def infer(self, tensor):
         rows = []
         for i, color in enumerate(self.colors if self.scenario != "missing" else []):
-            row = [100 + i * 100, 200, 40, 40, 0.99, 0, 0, 0, 0]
+            row = [100 + i * 100, self._height(color) + 80, 40, 40, 0.99, 0, 0, 0, 0]
             row[5 + ["red", "green", "blue", "yellow"].index(color)] = 0.99
             rows.append(row)
             if self.scenario == "ambiguous":
                 duplicate = list(row)
-                duplicate[1] = 300
+                duplicate[1] = 480
                 rows.append(duplicate)
         return self.np.array([rows], dtype=self.np.float32).reshape(1, -1, 9)
 
@@ -95,6 +101,7 @@ class SoftwareDevices:
             if batch_id != self.batch_id:
                 self.colors = ["red", "green", "blue", "yellow"]
                 self.batch_id = batch_id
+                self.sort_count = 0
             time.sleep(self.delay)
             return asdict(self.scanner.scan(batch_id, scan_id))
 
@@ -105,7 +112,13 @@ class SoftwareDevices:
             return MotionStatus(
                 command.command_id, "unknown", reason="synthetic lost motion result"
             )
-        status = self.executor.execute(command, feedback=feedback)
+        def report(status):
+            if status.state in ("accepted", "running"):
+                feedback(status)
+                if status.state == "running":
+                    time.sleep(self.delay)
+
+        status = self.executor.execute(command, feedback=report)
         if status.state == "completed" and command.action == "sort":
             color = {
                 "harmful": "red",
@@ -114,7 +127,9 @@ class SoftwareDevices:
                 "other": "yellow",
             }[command.bin_id]
             with self.lock:
-                if color in self.colors:
+                self.sort_count += 1
+                retain = self.scenario == "stuck" or (self.scenario == "retry" and self.sort_count == 1)
+                if not retain and color in self.colors:
                     self.colors.remove(color)
         return status
 
@@ -133,7 +148,7 @@ def main(argv=None):
     parser.add_argument("--delay", type=float, default=0.3)
     parser.add_argument(
         "--scenario",
-        choices=("normal", "missing", "ambiguous", "capture-error", "unknown"),
+        choices=("normal", "retry", "stuck", "missing", "ambiguous", "capture-error", "unknown"),
         default="normal",
     )
     args = parser.parse_args(argv)

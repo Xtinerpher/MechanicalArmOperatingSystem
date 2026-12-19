@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { CircleAlert, Search } from "@lucide/vue";
 import {
   BATCH_LABELS,
@@ -9,46 +9,52 @@ import {
   hasAnomaly,
   type BatchState,
   type HistoryPage,
+  type HistoryQuery,
 } from "../domain";
 import type { ConsoleGateway } from "../api/gateway";
 import StatusBadge from "./StatusBadge.vue";
-const props = defineProps<{ gateway: ConsoleGateway }>();
-const emit = defineEmits<{ record: [id: string] }>();
-const query = reactive({
-  search: "",
-  from: "",
-  to: "",
-  state: "" as BatchState | "",
-  anomaly: false,
-  page: 1,
-  page_size: 4,
-});
+const props = defineProps<{ gateway: ConsoleGateway; query: HistoryQuery }>();
+const emit = defineEmits<{
+  record: [id: string];
+  query: [value: HistoryQuery];
+}>();
+const query = computed(() => props.query);
+function change(patch: Partial<HistoryQuery>, filter = true) {
+  emit("query", {
+    ...query.value,
+    ...patch,
+    page: filter ? 1 : patch.page || query.value.page,
+  });
+}
 const result = ref<HistoryPage | null>(null),
   error = ref(""),
   loading = ref(false);
 let sequence = 0,
   timer: ReturnType<typeof setTimeout> | undefined;
 const pages = computed(() =>
-  Math.max(1, Math.ceil((result.value?.total || 0) / query.page_size)),
+  Math.max(1, Math.ceil((result.value?.total || 0) / query.value.page_size)),
 );
 function counts(batch: HistoryPage["items"][number]) {
   const c = countResults(batch.targets);
-  return `完成 ${c.completed} · 失败 ${c.failed} · 跳过 ${c.skipped} · 未知 ${c.unknown}`;
+  return `${batch.attempts ? "抓取成功" : "动作完成"} ${c.completed} · 失败 ${c.failed} · 跳过 ${c.skipped} · 未知 ${c.unknown}`;
 }
 async function load() {
   const seq = ++sequence;
   error.value = "";
   loading.value = true;
-  if (query.from && query.to && query.from > query.to) {
+  if (query.value.from && query.value.to && query.value.from > query.value.to) {
     error.value = "开始日期不能晚于结束日期。";
     result.value = null;
     loading.value = false;
     return;
   }
   try {
-    const value = await props.gateway.history({ ...query });
+    const value = await props.gateway.history({ ...query.value });
     if (seq !== sequence) return;
-    if (value.page !== query.page || value.page_size !== query.page_size)
+    if (
+      value.page !== query.value.page ||
+      value.page_size !== query.value.page_size
+    )
       throw new Error("历史分页响应与请求不一致。");
     result.value = value;
   } catch (e) {
@@ -61,20 +67,13 @@ async function load() {
   }
 }
 watch(
-  () => [query.search, query.from, query.to, query.state, query.anomaly],
+  () => props.query,
   () => {
-    query.page = 1;
     sequence++;
     clearTimeout(timer);
     timer = setTimeout(load, 200);
   },
-);
-watch(
-  () => query.page,
-  () => {
-    clearTimeout(timer);
-    void load();
-  },
+  { deep: true },
 );
 void load();
 onBeforeUnmount(() => {
@@ -83,10 +82,10 @@ onBeforeUnmount(() => {
 });
 </script>
 <template>
-  <section aria-label="历史记录">
+  <section aria-label="运行记录">
     <div class="page-head">
       <div class="title-group">
-        <h1>历史记录</h1>
+        <h1>运行记录</h1>
         <span class="caption">{{ result?.total ?? "—" }} 个批次</span>
       </div>
     </div>
@@ -94,19 +93,36 @@ onBeforeUnmount(() => {
       <label class="search"
         >批次编号<span class="search-field"
           ><Search :size="16" /><input
-            v-model="query.search"
+            :value="query.search"
+            @input="
+              change({ search: ($event.target as HTMLInputElement).value })
+            "
             type="search"
             placeholder="查找批次编号"
             aria-label="批次编号" /></span></label
-      ><label
-        >从<input
-          v-model="query.from"
+      ><label title="按批次开始日期筛选（上海时间）"
+        >开始日期<input
+          :value="query.from"
+          @input="change({ from: ($event.target as HTMLInputElement).value })"
           type="date"
           aria-label="开始日期" /></label
+      ><label title="按批次开始日期筛选（上海时间）"
+        >结束日期<input
+          :value="query.to"
+          @input="change({ to: ($event.target as HTMLInputElement).value })"
+          type="date"
+          aria-label="结束日期" /></label
       ><label
-        >至<input v-model="query.to" type="date" aria-label="结束日期" /></label
-      ><label
-        >状态<select v-model="query.state" aria-label="批次状态">
+        >状态<select
+          :value="query.state"
+          @change="
+            change({
+              state: ($event.target as HTMLSelectElement).value as
+                BatchState | '',
+            })
+          "
+          aria-label="批次状态"
+        >
           <option value="">全部状态</option>
           <option v-for="state in BATCH_STATES" :key="state" :value="state">
             {{ BATCH_LABELS[state][0] }}
@@ -117,7 +133,7 @@ onBeforeUnmount(() => {
         class="button"
         :class="{ 'anomaly-selected': query.anomaly }"
         :aria-pressed="query.anomaly"
-        @click="query.anomaly = !query.anomaly"
+        @click="change({ anomaly: !query.anomaly })"
       >
         <CircleAlert :size="16" />仅看异常
       </button>
@@ -152,6 +168,7 @@ onBeforeUnmount(() => {
             <td>
               <button
                 class="inline-link"
+                :data-record-id="batch.batch_id"
                 type="button"
                 @click="emit('record', batch.batch_id)"
               >
@@ -180,7 +197,7 @@ onBeforeUnmount(() => {
           class="button"
           type="button"
           :disabled="loading || query.page <= 1"
-          @click="query.page--"
+          @click="change({ page: query.page - 1 }, false)"
         >
           上一页</button
         ><span>{{ query.page }} / {{ pages }}</span
@@ -188,7 +205,7 @@ onBeforeUnmount(() => {
           class="button"
           type="button"
           :disabled="loading || !result || query.page >= pages"
-          @click="query.page++"
+          @click="change({ page: query.page + 1 }, false)"
         >
           下一页
         </button>

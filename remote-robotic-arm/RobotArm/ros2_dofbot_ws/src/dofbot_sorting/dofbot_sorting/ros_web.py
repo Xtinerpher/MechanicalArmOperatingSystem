@@ -6,6 +6,8 @@ Only control/session/readiness/heartbeat clients exist here: no Motion or Scan c
 
 from threading import BoundedSemaphore, Event, Lock, Thread
 import time
+from datetime import datetime, timezone
+import json
 
 from .backend_contracts import BackendError, DEVICES, timestamp
 
@@ -19,6 +21,9 @@ class RosGateway:
         self.capacity = BoundedSemaphore(max_pending)
         self.lock = Lock()
         self.pending = set()
+        self.device_sample = self.device_event = None
+        self.preview = None
+        self.motion_display = None
         self.started, self.closed = False, False
         self.context = self.node = self.executor = self.thread = None
 
@@ -37,11 +42,20 @@ class RosGateway:
         try:
             rclpy.init(context=self.context)
             self.node = Node("sorting_web_client", context=self.context, namespace=self.namespace)
-            definitions = {"control": (BatchControl, "batch_control"), "resolve": (ControlRequestResolve, "control_request_resolve"),
+            definitions = {"device": (BatchControl, "device_control"), "control": (BatchControl, "batch_control"), "resolve": (ControlRequestResolve, "control_request_resolve"),
                            "request_status": (ControlRequestStatus, "control_request_status"), "session": (ControlSession, "control_session"),
                            "readiness": (RuntimeReadiness, "runtime_readiness"), "heartbeat": (SessionHeartbeat, "session_heartbeat")}
             self.types = {key: value[0] for key, value in definitions.items()}
             self.clients = {key: self.node.create_client(kind, endpoint) for key, (kind, endpoint) in definitions.items()}
+            from rclpy.qos import qos_profile_sensor_data, QoSProfile
+            from sensor_msgs.msg import CompressedImage
+            from std_msgs.msg import String
+
+            self.node.create_subscription(
+                CompressedImage, "camera_preview", self._preview_received,
+                QoSProfile(depth=1, reliability=qos_profile_sensor_data.reliability))
+            self.node.create_subscription(String, "device_samples", self._device_received, 30)
+            self.node.create_subscription(String, "motion_display", self._motion_received, 10)
             self.executor = SingleThreadedExecutor(context=self.context)
             self.executor.add_node(self.node)
             self.thread = Thread(target=self.executor.spin, name="web-ros-executor", daemon=True)
@@ -51,13 +65,81 @@ class RosGateway:
             self.close()
             raise
 
+    def _device_received(self, message):
+        data = json.loads(message.data)
+        if data['kind'] == 'sample':
+            self.device_sample = data
+        else:
+            if data['kind'] == 'settle':
+                self.device_event = '角度偏差超过容差，等待稳定后复读'
+            else:
+                name = f"J{data['joint']} 回读" if data['kind'] == 'read' else f"寄存器 0x{data['register']:02x} 写入"
+                result = data.get('error') or '恢复成功'
+                self.device_event = f"{name} 第 {data['attempt']} 次：{result}"
+            if data.get('error'):
+                self.device_sample = None
+
+    def device_status(self):
+        data = self.device_sample
+        now = time.monotonic_ns()
+        return {'sample': data if data and 0 <= now-data['at'] < 4_000_000_000 else None,
+                'event': self.device_event or ''}
+
+    def device_control(self, sid, action, ticket, request_id):
+        result = self._call('device', dict(session_id=sid, action=action, request_id=request_id,
+                            review_note=ticket, batch_id=str(time.monotonic_ns())))
+        if result.request_id != request_id:
+            raise BackendError('invalid_upstream', 'device outcome unknown', 503)
+        return dict(accepted=result.accepted, reason=result.reason, request_id=request_id)
+
+    def _preview_received(self, message):
+        stamp = message.header.stamp
+        epoch = stamp.sec + stamp.nanosec / 1e9
+        if message.format != "jpeg" or not 0 <= time.time() - epoch <= 2:
+            return
+        if not 0 < len(message.data) <= 1_000_000:
+            return
+        current = bytes(message.data)
+        if current.startswith(b"\xff\xd8"):
+            self.preview = (current, epoch)
+
+    def camera_preview(self):
+        preview = self.preview
+        if preview is None or not 0 <= time.time() - preview[1] <= 2:
+            raise BackendError("camera_unavailable", "camera preview is unavailable", 503)
+        return preview[0], datetime.fromtimestamp(preview[1], timezone.utc).isoformat()
+
+    def _motion_received(self, message):
+        try:
+            display = json.loads(message.data)
+            if (display["mode"] in ("real", "dry-run") and display["command_id"] and
+                    type(display["stage_started_ns"]) is int):
+                self.motion_display = (display, time.monotonic())
+        except (ValueError, TypeError, KeyError):
+            return
+
+    def current_motion_display(self):
+        entry = self.motion_display
+        if entry is None:
+            return None
+        display, received = entry
+        stage_ms = max(0, (time.monotonic_ns() - display["stage_started_ns"]) // 1_000_000)
+        readback = display["readback"]
+        return {
+            **display, "stage_ms": stage_ms,
+            "stale": time.monotonic() - received > 3,
+            "readback_at": datetime.fromtimestamp(
+                time.time() + (readback["end_ns"] - time.monotonic_ns()) / 1e9,
+                timezone.utc).isoformat(),
+        }
+
     def _call(self, name, fields):
         request_id = fields.get("request_id")
         if not self.started or self.closed or not self.capacity.acquire(blocking=False):
             raise BackendError("coordinator_unavailable", "ROS gateway unavailable; reconcile pending control", 503, request_id)
         future, signal, client = None, Event(), self.clients[name]
         try:
-            deadline = time.monotonic() + self.timeout
+            deadline = time.monotonic() + (18 if name == "device" else self.timeout)
             if not client.wait_for_service(timeout_sec=max(0, deadline - time.monotonic())):
                 raise BackendError("coordinator_unavailable", "ROS service unavailable; reconcile pending control", 503, request_id)
             with self.lock:

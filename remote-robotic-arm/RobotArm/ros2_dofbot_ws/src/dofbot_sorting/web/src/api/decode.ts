@@ -2,6 +2,7 @@ import {
   BATCH_STATES,
   COLORS,
   TARGET_STATES,
+  VERDICTS,
   type Batch,
   type ControlResult,
   type HistoryPage,
@@ -158,7 +159,28 @@ export function decodeBatch(value: unknown): Batch {
       fail();
     return event;
   });
+  // Older records have no visual verdict. Do not infer one from motion completion.
+  const attempts = x.attempts === undefined ? undefined : list(x.attempts).map((raw, index) => {
+    const a = obj(raw), point = obj(a.pick_mm);
+    const attempt = {
+      command_id: id(a.command_id), target_id: id(a.target_id), color: color(a.color),
+      attempt_no: integer(a.attempt_no, 1), verification: choice(a.verification, VERDICTS),
+      clear_count: integer(a.clear_count), phase: str(a.phase), score: nullable(a.score, num),
+      pick_mm: {x: num(point.x), y: num(point.y), z: num(point.z)},
+      before_scan_id: id(a.before_scan_id), after_scan_id: nullable(a.after_scan_id, id),
+    };
+    if (!targets.some(t => t.target_id === attempt.target_id && t.color === attempt.color) ||
+        attempt.attempt_no !== index + 1 || attempt.clear_count > 2 ||
+        (attempt.score !== null && (attempt.score < 0 || attempt.score > 1)) ||
+        (attempt.verification === "passed" && (attempt.clear_count !== 2 || !attempt.after_scan_id)) ||
+        attempt.after_scan_id === attempt.before_scan_id) fail();
+    return attempt;
+  });
+  if (attempts && (attempts.length > integer(x.max_attempts, 1) ||
+      new Set(attempts.map(a => a.command_id)).size !== attempts.length)) fail();
   return {
+    ...(attempts && { attempts, max_attempts: integer(x.max_attempts),
+      missing_count: integer(x.missing_count), machine_reason: str(x.machine_reason) }),
     batch_id: batchId,
     state: choice(x.state, BATCH_STATES),
     expected_colors: expected,

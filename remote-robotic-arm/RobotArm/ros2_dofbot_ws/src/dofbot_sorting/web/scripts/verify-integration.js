@@ -6,13 +6,13 @@ async (page) => {
     checks.push({ name, passed: !!condition });
     if (!condition) throw new Error(name);
   }
-  const claim = page.getByRole("button", { name: "申请控制权", exact: true });
+  const claim = page.getByRole("button", { name: "申请控制权", exact: true }).first();
   if (await claim.isVisible()) await claim.click();
   await page
     .getByRole("button", { name: "新建批次", exact: true })
     .first()
     .click();
-  await page.getByRole("button", { name: "启动批次", exact: true }).waitFor();
+  await page.getByRole("button", { name: "开始任务", exact: true }).waitFor();
   const pendingKey = "sorting-pending-control";
   let controlPosts = 0,
     queries = 0,
@@ -42,7 +42,7 @@ async (page) => {
     },
     { times: 1 },
   );
-  await page.getByRole("button", { name: "启动批次", exact: true }).click();
+  await page.getByRole("button", { name: "开始任务", exact: true }).click();
   await page.waitForFunction(
     (key) => sessionStorage.getItem(key) === null,
     pendingKey,
@@ -51,7 +51,7 @@ async (page) => {
   await page.waitForFunction(
     (batchId) =>
       document.body.innerText.includes(batchId) &&
-      document.body.innerText.includes("4 / 4 动作完成"),
+      document.querySelector(".target-panel .count-table tbody td")?.textContent.trim() === "4",
     acceptedBatch,
     { timeout: 20000 },
   );
@@ -78,7 +78,7 @@ async (page) => {
       (image) => image.complete && image.naturalWidth === 640,
     ),
   );
-  await page.getByRole("button", { name: "历史记录", exact: true }).click();
+  await page.getByRole("link", { name: "运行记录", exact: true }).click();
   await page.waitForFunction(
     (batchId) => document.querySelector("table")?.innerText.includes(batchId),
     acceptedBatch,

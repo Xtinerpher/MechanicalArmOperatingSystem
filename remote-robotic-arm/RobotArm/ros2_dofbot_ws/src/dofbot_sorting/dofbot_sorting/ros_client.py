@@ -8,7 +8,7 @@ from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 
 from dofbot_info.action import Motion
-from dofbot_info.srv import BatchControl, BatchStatus, Kinemarics, Scan, SessionHeartbeat
+from dofbot_info.srv import BatchControl, BatchStatus, Kinemarics, Scan, ScanHold, SessionHeartbeat
 
 
 class RequestTimeout(TimeoutError):
@@ -29,6 +29,7 @@ class SortingClient:
         self.motion_client = ActionClient(self.node, Motion, "motion")
         self._motion_review_required = False
         self.scan_client = self.node.create_client(Scan, "scan")
+        self.hold_client = self.node.create_client(ScanHold, "scan_hold")
         self.kinematics_client = self.node.create_client(Kinemarics, "kinematics")
         self.control_client = self.node.create_client(BatchControl, "batch_control")
         self.status_client = self.node.create_client(BatchStatus, "batch_status")
@@ -105,6 +106,16 @@ class SortingClient:
 
     def scan(self, request, *, timeout_sec=5.0):
         return self._call(self.scan_client, request, timeout_sec)
+
+    def hold(self, *, timeout_sec, **fields):
+        response = self._call(self.hold_client, ScanHold.Request(**fields), timeout_sec)
+        if not response.accepted:
+            raise ValueError(response.reason or "observation hold rejected")
+        import json
+        evidence = json.loads(response.evidence_json)
+        if evidence["hold_id"] != response.hold_id:
+            raise ValueError("uncorrelated observation hold")
+        return evidence
 
     def kinematics(self, request, *, timeout_sec=5.0):
         return self._call(self.kinematics_client, request, timeout_sec)

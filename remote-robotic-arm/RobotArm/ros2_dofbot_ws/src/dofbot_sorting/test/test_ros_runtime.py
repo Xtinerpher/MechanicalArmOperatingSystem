@@ -79,17 +79,19 @@ class RosRuntimeTests(unittest.TestCase):
         arrived = Event()
 
         class FakeActuator:
+            pose = (80.0,) * 5 + (20.0,)
+
             def move_pose(self, joints, gripper_deg, duration_ms):
                 moving.set()
                 if not arrived.wait(timeout=5.0):
                     raise TimeoutError("test device did not finish moving")
-                self.joints = tuple(joints)
+                self.pose = (*joints, gripper_deg)
 
             def set_gripper(self, angle):
                 self.gripper = angle
 
             def read_joints(self):
-                return self.moves[-1] if getattr(self, "moves", []) else (90.0,) * 5
+                return self.pose
 
         config = MotionConfig(
             observation_joints_deg=(90.0,) * 5,
@@ -175,7 +177,9 @@ class RosRuntimeTests(unittest.TestCase):
                 self.gripper.append(float(angle))
 
             def read_joints(self):
-                return self.moves[-1] if getattr(self, "moves", []) else (90.0,) * 5
+                if self.moves:
+                    return (*self.moves[-1], self.gripper[-1])
+                return (90.0,) * 5 + (20.0,)
 
         config = MotionConfig(
             observation_joints_deg=(90.0,) * 5,
@@ -251,7 +255,9 @@ class RosRuntimeTests(unittest.TestCase):
                 self.gripper.append(float(angle))
 
             def read_joints(self):
-                return self.moves[-1] if getattr(self, "moves", []) else (90.0,) * 5
+                if getattr(self, "moves", []):
+                    return (*self.moves[-1], self.gripper[-1])
+                return (90.0,) * 5 + (20.0,)
 
         def solve(request, response):
             response.success = request.kin_name == "ik"
@@ -323,7 +329,9 @@ class RosRuntimeTests(unittest.TestCase):
                 self.gripper.append(float(angle))
 
             def read_joints(self):
-                return self.moves[-1] if getattr(self, "moves", []) else (90.0,) * 5
+                if getattr(self, "moves", []):
+                    return (*self.moves[-1], self.gripper[-1])
+                return (90.0,) * 5 + (20.0,)
 
         config = MotionConfig(
             observation_joints_deg=(90.0,) * 5,
@@ -382,6 +390,18 @@ class RosRuntimeTests(unittest.TestCase):
         self.assertEqual(solution.reason, "")
         self.assertEqual(solution.joint1, 90.0)
         self.assertEqual(list(solution.joints), [90.0] * 5)
+
+    def test_coordinator_transport_serializes_detection_coordinates(self):
+        import json
+        from unittest.mock import patch
+
+        from dofbot_sorting.ros_coordinator import RosTransport
+
+        with patch("dofbot_sorting.ros_client.SortingClient", return_value=self.client):
+            transport = RosTransport(context=self.context, scan_timeout=5, motion_timeout=5)
+        response = transport.scan("batch-1", "scan-1")
+        serialized = json.loads(json.dumps(response, allow_nan=False))
+        self.assertEqual(serialized["detections"][0]["bbox_px"], [10, 20, 30, 40])
 
     def test_batch_service_validates_control_and_answers_authoritative_state(self):
         from dofbot_info.srv import BatchControl, BatchStatus, SessionHeartbeat

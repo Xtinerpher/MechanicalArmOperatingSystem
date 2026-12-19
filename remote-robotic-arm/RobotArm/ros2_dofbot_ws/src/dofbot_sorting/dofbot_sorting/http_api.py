@@ -20,6 +20,13 @@ from .backend_contracts import BackendError, Control, identifier, unavailable_re
 from .archives import ImageFiles
 
 
+class DeviceBody(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    action: Literal['inspect', 'recover']
+    ticket: str = Field(max_length=64)
+    confirmed: bool
+
+
 class ControlBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     request_id: str = Field(min_length=1, max_length=128)
@@ -147,6 +154,18 @@ def create_app(queries, gateway, *, image_root, static_root=None, allowed_origin
         result = gateway.session(action, sid)
         return JSONResponse(result, status_code=200 if result["accepted"] else 409)
 
+    @app.get('/api/v1/device')
+    def device_status(request: Request):
+        page(request)
+        return gateway.device_status()
+
+    @app.post('/api/v1/device')
+    def device_control(body: DeviceBody, request: Request):
+        sid = page(request, mutate=True)
+        if body.action == 'recover' and not (body.confirmed and body.ticket):
+            raise BackendError('invalid_request', '需要设备检测与现场确认', 400)
+        return gateway.device_control(sid, body.action, body.ticket, uuid4().hex)
+
     @app.get("/api/v1/snapshot")
     def snapshot(request: Request):
         sid = page(request)
@@ -215,6 +234,26 @@ def create_app(queries, gateway, *, image_root, static_root=None, allowed_origin
         result = gateway.heartbeat(body.batch_id, body.session_id)
         return JSONResponse(result, status_code=200 if result["accepted"] else 409)
 
+    @app.get("/api/v1/camera/preview")
+    def camera_preview(request: Request):
+        page(request)
+        if not hasattr(gateway, "camera_preview"):
+            raise BackendError("camera_unavailable", "camera preview is unavailable", 503)
+        jpeg, updated = gateway.camera_preview()
+        return Response(jpeg, media_type="image/jpeg", headers={"X-Frame-Updated-At": updated})
+
+    @app.get("/api/v1/workbench/motion")
+    def workbench_motion(request: Request, batch_id: str):
+        page(request)
+        identifier(batch_id)
+        target = queries.display_target(batch_id)
+        if target is None:
+            return None
+        motion = gateway.current_motion_display() if hasattr(gateway, "current_motion_display") else None
+        if motion is None or motion["command_id"] != target["command_id"]:
+            return target
+        return {**motion, **target, "reason": target["reason"] or motion.get("reason", "")}
+
     @app.get("/api/v1/images/{scan_id}/{kind}")
     def image(scan_id: str, kind: Literal["original", "annotated"]):
         record = queries.image(scan_id, kind)
@@ -228,7 +267,7 @@ def create_app(queries, gateway, *, image_root, static_root=None, allowed_origin
             raise BackendError("not_found", "frontend static artifact not configured", 404)
         if path in ("", "monitor", "records"):
             file = static / "index.html"
-        elif path == "console-config.json" or path.startswith("assets/"):
+        elif path == "console-config.json" or path.startswith(("assets/", "voice/")):
             file = (static / path).resolve()
             if not file.is_relative_to(static):
                 raise BackendError("not_found", "resource does not exist", 404)

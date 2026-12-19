@@ -2,7 +2,10 @@
 
 from dataclasses import dataclass
 import math
-from typing import Iterable
+from typing import Iterable, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from dofbot_garbage_yolov5.geometry import BoardCoordinates
 
 from .contracts import PointMm
 from .preprocess import checked_homography, PreprocessError, validate_size
@@ -21,17 +24,21 @@ class Calibration:
     image_space: str
     image_size: tuple[int, int]
     version: str
-    homography: tuple[tuple[float, float, float], ...]
+    homography: tuple[tuple[float, float, float], ...] | None
     workspace_mm: tuple[float, float, float, float]
     z_mm: float
     unit_scale_to_mm: float = 1.0
+    board: "BoardCoordinates | None" = None
 
     def __post_init__(self) -> None:
         if not self.image_space.strip() or not self.version.strip():
             raise CalibrationError("image space and calibration version are required")
         try:
             validate_size(self.image_size)
-            checked_homography(self.homography)
+            if self.board is None:
+                checked_homography(self.homography)
+            elif self.homography is not None or self.image_size != (640, 480):
+                raise CalibrationError("Task 17 uses a 640x480 rectified board without another transform")
         except (PreprocessError, TypeError, ValueError) as error:
             raise CalibrationError(str(error)) from error
         if (len(self.workspace_mm) != 4
@@ -62,16 +69,23 @@ class Localizer:
         width, height = calibration.image_size
         if not (0 <= left < right <= width and 0 <= top < bottom <= height):
             raise LocalizationError("bounding box is outside the calibration image")
-        x, y = (left + right) / 2, (top + bottom) / 2
-        (a, b, c), (d, e, f), (g, h, i) = checked_homography(calibration.homography)
-        denominator = g * x + h * y + i
-        if not math.isfinite(denominator) or abs(denominator) < 1e-12:
-            raise LocalizationError("point is on the homography horizon")
-        base_x = (a * x + b * y + c) / denominator * calibration.unit_scale_to_mm
-        base_y = (d * x + e * y + f) / denominator * calibration.unit_scale_to_mm
+        if calibration.board is not None:
+            try:
+                x_m, y_m = calibration.board.bbox_to_base((left, top, right, bottom))
+            except ValueError as error:
+                raise LocalizationError(str(error)) from error
+            base_x, base_y = x_m * calibration.unit_scale_to_mm, y_m * calibration.unit_scale_to_mm
+        else:
+            x, y = (left + right) / 2, (top + bottom) / 2
+            (a, b, c), (d, e, f), (g, h, i) = checked_homography(calibration.homography)
+            denominator = g * x + h * y + i
+            if not math.isfinite(denominator) or abs(denominator) < 1e-12:
+                raise LocalizationError("point is on the homography horizon")
+            base_x = (a * x + b * y + c) / denominator * calibration.unit_scale_to_mm
+            base_y = (d * x + e * y + f) / denominator * calibration.unit_scale_to_mm
         if not all(math.isfinite(v) for v in (base_x, base_y)):
             raise LocalizationError("localization produced a non-finite point")
         xmin, xmax, ymin, ymax = calibration.workspace_mm
         if not (xmin <= base_x <= xmax and ymin <= base_y <= ymax):
             raise LocalizationError("point is outside the calibrated workspace")
-        return PointMm(float(base_x), float(base_y), calibration.z_mm)
+        return PointMm(float(base_x), float(base_y), float(calibration.z_mm))

@@ -6,6 +6,8 @@
 
 服务为 `/sorting/scan`，类型为 `dofbot_info/srv/Scan`。请求含 `batch_id`、`scan_id`，响应保留同一 `scan_id`、`status`、候选列表、`image_space`、`model_version`、两类图像引用和 `reason`。不增加消息字段。视觉独占相机，不选择目标、不写运行数据库、不执行动作。协调器先确认观察姿态，再请求扫描；每件抓放后重新观察和拍摄。
 
+真实批次先由 `observe` 确认六路舵机到位。视觉暂停预览，每次尝试都重新打开相机获取新帧，检查标定工作区的清晰度。清晰帧经第二次六路角度确认后才可用于推理和定位。协调器核对同一次扫描的回读记录，扫描失败时保留原因并阻止后续抓取。[现场试用](workbench-atlas.md) · [正式采集设计](observation-capture-revision.md)
+
 状态固定为 `OK/CAPTURE_ERROR/INFERENCE_ERROR/IMAGE_SAVE_ERROR`。正常空候选仍是 `OK`，仍保存两幅图；空候选不表示批次结束。错误有明确原因，不供定位采用。通信超时由客户端处置，不自动重发，迟到扫描不触发动作。
 
 ## 坐标与候选

@@ -1,0 +1,84 @@
+{
+  "kind": "measured",
+  "verified": false,
+  "vision_config_sha256": "fffb44b3a157f6b2e403d5f3bc91245f45b2a97db9bdb8d52e9ccd55d52d9184",
+  "model_version": "sha256:d69a8913322bedf31d335760cfdd3dd56ec32dbd6e913ac9c450f1a8028ac8d3",
+  "motion": {
+    "observation_joints_deg": [
+      86,
+      129,
+      0,
+      0,
+      90
+    ],
+    "bin_joints_deg": {
+      "harmful": [
+        47.0,
+        39.0,
+        42.0,
+        42.0,
+        89.0
+      ],
+      "recyclable": [
+        33.0,
+        48.0,
+        37.0,
+        23.0,
+        89.0
+      ],
+      "kitchen": [
+        145.0,
+        65.0,
+        15.0,
+        38.0,
+        89.0
+      ],
+      "other": [
+        130.0,
+        43.0,
+        26.0,
+        52.0,
+        89.0
+      ]
+    },
+    "gripper_open_deg": 20,
+    "gripper_closed_deg": 133,
+    "orientation_rpy_rad": [
+      0,
+      0,
+      0
+    ],
+    "observation_tolerance_deg": 1,
+    "stage_tolerance_deg": 5,
+    "workspace_mm": [
+      -80,
+      80,
+      200,
+      360
+    ],
+    "plane_z_mm": 0,
+    "plane_tolerance_mm": 0,
+    "joint_limits_deg": [
+      [
+        0,
+        180
+      ],
+      [
+        0,
+        180
+      ],
+      [
+        0,
+        180
+      ],
+      [
+        0,
+        180
+      ],
+      [
+        0,
+        270
+      ]
+    ]
+  }
+}

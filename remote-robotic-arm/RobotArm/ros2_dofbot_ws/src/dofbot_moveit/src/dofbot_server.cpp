@@ -15,6 +15,60 @@ const float RA2DE = 180.0f / M_PI;
 const float DE2RA = M_PI / 180.0f;
 std::string urdf_file;
 int a = 0;
+// Task-17 pick (#9): grasp centre 20 mm above the board on the tool axis. Three taught
+// grasps of a 29 mm block put it 0.10 m from the wrist (finger root); the taught far
+// limit holds the block nearer the finger tips (~0.118 m), so far targets may use up
+// to 0.12 m. Shorter lengths are tried first so near targets keep the firmer grasp.
+const double kToolLengths[] = {0.10, 0.11, 0.12};
+const double kPickHeight = 0.020;
+// Accept a configuration only if FK puts the wrist and the grasp centre within this.
+const double kMaxResidual = 0.002;
+
+// Wrist target that puts the grasp centre over (tar_x, tar_y) at kPickHeight.
+vector<double> pick_wrist_target(double tar_x, double tar_y, double roll, double tool) {
+    double angle = atan2(tar_x, tar_y);
+    double distance = hypot(tar_x, tar_y) - tool * sin((180 + roll) * DE2RA);
+    return {distance * sin(angle), distance * cos(angle),
+            kPickHeight + tool * cos((180 + roll) * DE2RA)};
+}
+
+double distance3(const vector<double> &a, const vector<double> &b) {
+    return sqrt(pow(a[0] - b[0], 2) + pow(a[1] - b[1], 2) + pow(a[2] - b[2], 2));
+}
+
+// Joint 5 turns the wrist frame about its own z (the tool axis). Pick the angle that
+// leaves the wrist x axis (finger closing direction) with no board-y component, so the
+// fingers stay square to the board edges, as a yaw-0 pose would if it were reachable.
+bool square_fingers(vector<double> &joints) {
+    vector<double> pose, unturned(joints);
+    unturned[4] = 0;
+    if (!dofbot.dofbot_getFK(urdf_file.c_str(), unturned, pose) || pose.size() < 6) return false;
+    double r = pose[3], p = pose[4], y = pose[5];
+    double x_y = sin(y) * cos(p);                                  // R[1][0]
+    double y_y = sin(y) * sin(p) * sin(r) + cos(y) * cos(r);       // R[1][1]
+    double angle = atan2(-x_y, y_y);
+    // Two opposite angles square the fingers; keep the one nearer the centred servo.
+    joints[4] = angle > M_PI / 2 ? angle - M_PI : angle < -M_PI / 2 ? angle + M_PI : angle;
+    return true;
+}
+
+// Servo ranges as in the client (KDL does not enforce them), then FK of the wrist and
+// of the grasp centre along the tool axis (the wrist z axis; joint 5 turns about it).
+bool usable_solution(vector<double> &joints, const vector<double> &wrist, double tool,
+                     const vector<double> &centre) {
+    if (joints.size() != 5) return false;
+    for (int i = 0; i < 5; ++i) {
+        double servo = joints[i] * RA2DE + 90;
+        if (!std::isfinite(servo) || servo < 0 || servo > (i == 4 ? 270 : 180)) return false;
+    }
+    vector<double> pose;
+    if (!dofbot.dofbot_getFK(urdf_file.c_str(), joints, pose) || pose.size() < 6) return false;
+    double r = pose[3], p = pose[4], y = pose[5];
+    vector<double> axis{cos(y) * sin(p) * cos(r) + sin(y) * sin(r),
+                        sin(y) * sin(p) * cos(r) - cos(y) * sin(r), cos(p) * cos(r)};
+    vector<double> reached{pose[0] + tool * axis[0], pose[1] + tool * axis[1], pose[2] + tool * axis[2]};
+    return distance3(pose, wrist) <= kMaxResidual && distance3(reached, centre) <= kMaxResidual;
+}
 bool srvicecallback(const std::shared_ptr<dofbot_info::srv::Kinemarics::Request> request,
                     std::shared_ptr<dofbot_info::srv::Kinemarics::Response> response) {
 
@@ -54,48 +108,52 @@ bool srvicecallback(const std::shared_ptr<dofbot_info::srv::Kinemarics::Request>
         response->joint4 = response->joint5 = invalid;
         if (!std::isfinite(request->tar_x) || !std::isfinite(request->tar_y) ||
             !std::isfinite(request->tar_z)) return true;
-        // 夹抓长度
-        double tool_param = 0.12;
-        // 抓取的位姿
+        // 抓取的位姿: the course roll first, so reachable targets keep their posture.
         double Roll = 2.5 * request->tar_y * 100 - 207.5;
-        double Pitch = 0;
-        double Yaw = 0;
-        // 求偏移角度
-        double init_angle = atan2(double(request->tar_x), double(request->tar_y));
-        // 求夹爪在斜边的投影长度
-        double dist = tool_param * sin((180 + Roll) * DE2RA);
-        // 求斜边长度
-        double distance = hypot(request->tar_x, request->tar_y) - dist;
-        // 求末端位置(除夹爪)
-        double x = distance * sin(init_angle);
-        double y = distance * cos(init_angle);
-        double z = tool_param * cos((180 + Roll) * DE2RA);
-        ///////////////  前后跟随  ///////////////
-        if (request->tar_z >= 0.2) {
-            x = request->tar_x;
-            y = request->tar_y;
-            z = request->tar_z;
-            Roll = -90;
-        }
-        // 末端位置(单位: m)
-        double xyz[]{x, y, z};
-        // 末端姿态(单位: 弧度)
-        double rpy[]{Roll * DE2RA, Pitch * DE2RA, Yaw * DE2RA};
-        cout << xyz[0] << " , " << xyz[1] << " , " << xyz[2] << "\t"
-        << rpy[0] << " , " << rpy[1] << " , " << rpy[2] << endl;
-        // 创建输出角度容器
+        vector<double> rolls{Roll};
+        // Near the far edge that roll needs servo 2 below 0, and the near corners need
+        // steeper attitudes; try others nearest first.
+        vector<double> fallback;
+        for (double candidate = -160; candidate <= -90; candidate += 5)
+            if (candidate != Roll) fallback.push_back(candidate);
+        std::stable_sort(fallback.begin(), fallback.end(), [Roll](double lhs, double rhs) {
+            return fabs(lhs - Roll) < fabs(rhs - Roll);
+        });
+        rolls.insert(rolls.end(), fallback.begin(), fallback.end());
+        double base = atan2(request->tar_x, request->tar_y);
+        vector<double> centre{request->tar_x, request->tar_y, kPickHeight};
         vector<double> outjoints;
-        // 创建末端位置容器
-        vector<double> targetXYZ;
-        // 创建末端姿态容器
-        vector<double> targetRPY;
-        for (int k = 0; k < 3; ++k) targetXYZ.push_back(xyz[k]);
-        for (int l = 0; l < 3; ++l) targetRPY.push_back(rpy[l]);
-        // 反解求到达目标点的各关节角度
-        if (!dofbot.dofbot_getIK(urdf_file.c_str(), targetXYZ, targetRPY, outjoints) ||
-            outjoints.size() != 5 ||
-            !std::all_of(outjoints.begin(), outjoints.end(),
-                         [](double angle) { return std::isfinite(angle); })) {
+        bool solved = false;
+        ///////////////  前后跟随  ///////////////
+        bool follow = request->tar_z >= 0.2;
+        if (follow) {
+            vector<double> targetXYZ{request->tar_x, request->tar_y, request->tar_z};
+            vector<double> targetRPY{-90 * DE2RA, 0, 0};
+            solved = dofbot.dofbot_getIK(urdf_file.c_str(), targetXYZ, targetRPY, outjoints) &&
+                     outjoints.size() == 5 &&
+                     std::all_of(outjoints.begin(), outjoints.end(),
+                                 [](double angle) { return std::isfinite(angle); });
+        }
+        for (double tool : kToolLengths) {
+            if (solved || follow) break;
+            for (double roll : rolls) {
+                vector<double> targetXYZ = pick_wrist_target(request->tar_x, request->tar_y, roll, tool);
+                // Yaw follows the base: with only five joints, a fixed yaw is unreachable once
+                // the base turns, and LMA then trades roll for it.
+                vector<double> targetRPY{roll * DE2RA, 0, -base};
+                outjoints.clear();
+                if (!dofbot.dofbot_getIK(urdf_file.c_str(), targetXYZ, targetRPY, outjoints) ||
+                    outjoints.size() != 5) continue;
+                // Blocks lie parallel to the board edges.
+                if (square_fingers(outjoints) && usable_solution(outjoints, targetXYZ, tool, centre)) {
+                    cout << targetXYZ[0] << " , " << targetXYZ[1] << " , " << targetXYZ[2]
+                         << "\troll " << roll << " tool " << tool << endl;
+                    solved = true;
+                    break;
+                }
+            }
+        }
+        if (!solved) {
             std::cerr << "No IK solution for requested target" << std::endl;
             return true;
         }

@@ -1,0 +1,19 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>六关节控制台</title>
+<style>body{font-family:system-ui,sans-serif;max-width:850px;margin:35px auto;padding:20px;background:#edf2f5;color:#183444}section{background:white;padding:20px;margin:20px 0;border:1px solid #c9d6df;border-radius:10px}button,input{font:inherit;padding:9px;margin:5px;border:1px solid #9cb5c3;border-radius:5px}button{cursor:pointer;background:#fff}button:disabled{opacity:.4}input{width:90px}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:10px;border-bottom:1px solid #ddd}#message{white-space:pre-wrap}p{line-height:1.7}.current{font-family:monospace;font-size:22px}</style>
+<h1>六关节控制台</h1><p>修改目标不会触发运动；点击执行才发送指令。</p>
+<section><strong id="torque">扭矩：未知</strong><button id="on">开启全部扭矩</button><button id="off">释放全部扭矩</button><p>释放前托住机械臂；开启时可能移动。显示最近发送的扭矩状态，不提供扭矩大小调节或状态读回。</p></section>
+<section><button id="read">读取六关节</button><button id="copy">当前角度填入目标</button><div style="overflow:auto"><table><thead><tr><th>关节</th><th>当前 °</th><th>目标 °</th><th>操作</th></tr></thead><tbody id="rows"></tbody></table></div><p>运行时间 <input id="duration" type="number" min="500" max="10000" step="100" value="1500"> ms <button id="all">执行全部目标</button></p><p>J5 范围 0–270°，其余 0–180°。J6 为夹爪。读取失败显示“—”。</p></section>
+<p id="message" role="status">就绪；启动不会发送运动或扭矩指令。操作前停止其他控制程序。</p>
+<script>
+const limits=[180,180,180,180,270,180];let angles=null;
+for(let i=1;i<=6;i++)document.getElementById('rows').insertAdjacentHTML('beforeend',`<tr><td>J${i}${i===6?' 夹爪':''}</td><td class="current" id="a${i}">—</td><td><input id="j${i}" aria-label="J${i}目标角度" type="number" step="1" min="0" max="${limits[i-1]}"></td><td><button data-joint="${i}">执行 J${i}</button></td></tr>`);
+const report=t=>document.getElementById('message').textContent=t;
+async function api(data){document.querySelectorAll('button').forEach(b=>b.disabled=true);report('操作中，请等待…');try{const r=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json','X-Control-Token':'__TOKEN__'},body:JSON.stringify(data)});const d=await r.json();if(!r.ok)throw Error(d.error);if(d.angles){angles=d.angles;angles.forEach((v,i)=>document.getElementById('a'+(i+1)).textContent=v===null?'—':v)}if('torque'in d)document.getElementById('torque').textContent='扭矩：'+(d.torque===null?'未知':d.torque?'已发送开启':'已发送释放');report(d.message||'读取完成：'+new Date().toLocaleTimeString());}catch(e){report(e.message)}finally{document.querySelectorAll('button').forEach(b=>b.disabled=false)}}
+function move(ids){const joints={};for(const i of ids){const e=document.getElementById('j'+i);if(!e.value||!e.checkValidity()){report('请填写 J'+i+' 的合法角度');return}joints[i]=Number(e.value)}const e=document.getElementById('duration');if(!e.value||!e.checkValidity()){report('运行时间须为 500–10000 ms');return}api({action:'move',joints,duration:Number(e.value)})}
+document.getElementById('read').onclick=()=>api({action:'read'});
+document.getElementById('copy').onclick=()=>{if(!angles){report('请先读取');return}angles.forEach((v,i)=>document.getElementById('j'+(i+1)).value=v===null?'':v);report('已填入，未发送动作')};
+document.querySelectorAll('[data-joint]').forEach(b=>b.onclick=()=>move([Number(b.dataset.joint)]));
+document.getElementById('all').onclick=()=>move([1,2,3,4,5,6]);
+document.getElementById('on').onclick=()=>{if(confirm('开启全部扭矩时可能移动，确认周围无障碍？'))api({action:'torque',enabled:true})};
+document.getElementById('off').onclick=()=>{if(confirm('确认已托住机械臂？将释放全部扭矩。'))api({action:'torque',enabled:false})};
+</script></html>

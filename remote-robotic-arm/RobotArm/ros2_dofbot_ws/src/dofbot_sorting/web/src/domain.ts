@@ -92,7 +92,39 @@ export interface BatchEvent {
   reason: string;
   phase: Phase | null;
 }
+export const VERDICTS = ["moving", "checking", "passed", "visible", "unknown", "failed", "cancelled"] as const;
+export interface GraspAttempt {
+  command_id: string;
+  target_id: string;
+  color: Color;
+  attempt_no: number;
+  verification: typeof VERDICTS[number];
+  clear_count: number;
+  phase: string;
+  score: number | null;
+  pick_mm: { x: number; y: number; z: number };
+  before_scan_id: string;
+  after_scan_id: string | null;
+}
+export function motionLabel(phase: string) {
+  const labels: Record<string, string> = {
+    approaching: "接近目标", gripping: "夹取", lifting: "抬升",
+    transferring: "转移", releasing: "释放", returning_to_observe: "返回观察位",
+  };
+  return labels[phase] || phase;
+}
+export function graspLabel(attempt: GraspAttempt) {
+  return {
+    moving: attempt.phase ? `正在${motionLabel(attempt.phase)}` : "等待执行反馈",
+    checking: `视觉复核 ${attempt.clear_count}/2`, passed: "抓取成功",
+    visible: "抓后仍检出", unknown: "结果待核对", failed: "动作失败", cancelled: "未执行",
+  }[attempt.verification];
+}
 export interface Batch {
+  attempts?: GraspAttempt[];
+  max_attempts?: number;
+  missing_count?: number;
+  machine_reason?: string;
   batch_id: string;
   state: BatchState;
   expected_colors: Color[];
@@ -228,14 +260,23 @@ export function filterHistory(
   };
 }
 export function localDate(value: string) {
-  const date = new Date(value);
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  const parts = new Intl.DateTimeFormat("en", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date(value));
+  const part = (type: string) => parts.find((p) => p.type === type)?.value;
+  return `${part("year")}-${part("month")}-${part("day")}`;
 }
 export function formatTime(value?: string | null, full = false) {
   if (!value) return "尚无记录";
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return "时间不可用";
-  const time = date.toLocaleTimeString("zh-CN", { hour12: false });
+  const time = date.toLocaleTimeString("zh-CN", {
+    hour12: false,
+    timeZone: "Asia/Shanghai",
+  });
   return full ? `${localDate(value)} ${time}` : time;
 }
 export function controlPayload(
@@ -252,9 +293,11 @@ export function controlPayload(
   if (action === "close_review" && !note.trim())
     throw new Error("处理说明不能为空。");
   return {
-    request_id: Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2,"0")).join(""),
+    request_id: Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
+      n.toString(16).padStart(2, "0"),
+    ).join(""),
     action,
-    expected_colors: action === "start" ? [...colors] : [],
+    expected_colors: action === "start" ? COLORS.map((c) => c.id).filter((id) => colors.includes(id)) : [],
     batch_id: action === "start" ? "" : batchId,
     session_id: sessionId,
     review_note: action === "close_review" ? note.trim() : "",

@@ -6,30 +6,57 @@ import json
 import math
 from pathlib import Path
 from threading import Event, Thread
+from time import monotonic_ns
 
 from .backend_contracts import DEVICES, unavailable_readiness, utc_now
 from .coordinator import BatchCoordinator
 from .contracts import MotionStatus
 from .localization import Localizer
 from .runtime_config import load_motion, match_profiles
+from .scan_safety import CAPTURE_POLICY, boot_id
 from .vision_config import VisionConfig
 
 
 class RosTransport:
-    def __init__(self, *, context, scan_timeout, motion_timeout):
+    def __init__(self, *, context, scan_timeout, motion_timeout, real=False):
         from .ros_client import SortingClient
 
         self.client = SortingClient(context=context)
         self.scan_timeout, self.motion_timeout = scan_timeout, motion_timeout
+        self.real = real
+        self.origin = boot_id() if real else ""
 
-    def scan(self, batch_id, scan_id):
+    def scan(self, batch_id, scan_id, *, observe_command_id=""):
         from dofbot_info.srv import Scan
 
-        response = self.client.scan(
-            Scan.Request(batch_id=batch_id, scan_id=scan_id),
-            timeout_sec=self.scan_timeout,
-        )
+        request = Scan.Request(batch_id=batch_id, scan_id=scan_id)
+        verification = None
+        if not self.real:
+            response = self.client.scan(request, timeout_sec=self.scan_timeout)
+        else:
+            deadline = monotonic_ns() + int(self.scan_timeout * 1e9)
+            ids = {"batch_id": batch_id, "scan_id": scan_id}
+
+            def remaining():
+                timeout = (deadline - monotonic_ns()) / 1e9
+                if timeout <= 0:
+                    raise TimeoutError("scan and observation hold budget exhausted")
+                return timeout
+
+            hold = self.client.hold(operation="begin", observe_command_id=observe_command_id,
+                                    deadline_ns=deadline, timeout_sec=remaining(), **ids)
+            if (hold["boot_id"] != self.origin or hold["batch_id"] != batch_id or hold["scan_id"] != scan_id
+                    or hold["observe_command_id"] != observe_command_id):
+                raise ValueError("uncorrelated observation hold")
+            response = self.client.scan(request, timeout_sec=remaining())
+            ended = self.client.hold(operation="finish", hold_id=hold["hold_id"], timeout_sec=remaining(), **ids)
+            if ended["hold_id"] != hold["hold_id"]:
+                raise ValueError("completed observation hold does not match the scan")
+            if ended["invalidated"] and response.status == "OK":
+                raise ValueError("observation hold was invalidated before scan commit")
+            verification = {"hold": hold, "pose_check": ended["pose_check"]}
         return {
+            **({"_capture_verification": verification} if verification is not None else {}),
             **{
                 key: getattr(response, key)
                 for key in (
@@ -46,7 +73,7 @@ class RosTransport:
                 {
                     "detection_id": d.detection_id,
                     "color": d.color,
-                    "bbox_px": list(d.bbox_px),
+                    "bbox_px": [int(coordinate) for coordinate in d.bbox_px],
                     "score": d.score,
                 }
                 for d in response.detections
@@ -108,7 +135,7 @@ class RosProbes:
         model_version,
         mode,
         timeout,
-        image_root
+        image_root,
     ):
         from .ros_client import SortingClient
         from std_srvs.srv import Trigger
@@ -118,6 +145,8 @@ class RosProbes:
         self.vision_client = self.client.node.create_client(
             Trigger, "/sorting/vision_ready"
         )
+        from dofbot_info.srv import BatchControl
+        self.device_client = self.client.node.create_client(BatchControl, '/sorting/service_pose')
         self.motion_client = self.client.node.create_client(
             Trigger, "/sorting/motion_ready"
         )
@@ -150,6 +179,8 @@ class RosProbes:
                 or v["model_version"] != self.model_version
                 or m["motion_sha256"] != self.motion_sha256
                 or m["mode"] != self.mode
+                or (self.mode == "real" and (
+                    v.get("capture_policy") != CAPTURE_POLICY or m.get("capture_policy") != CAPTURE_POLICY))
             ):
                 return unavailable_readiness(
                     "running nodes do not match the selected profiles/mode"
@@ -190,7 +221,7 @@ def main(argv=None):
     parser.add_argument("--vision-config", type=Path, required=True)
     parser.add_argument("--motion-config", type=Path, required=True)
     parser.add_argument("--mode", choices=("dry-run", "real"), default="dry-run")
-    parser.add_argument("--scan-timeout", type=float, required=True)
+    parser.add_argument("--scan-timeout", type=float, default=15.0)
     parser.add_argument("--motion-timeout", type=float, required=True)
     parser.add_argument("--probe-timeout", type=float, required=True)
     parser.add_argument("--adoption-threshold", type=float, required=True)
@@ -239,6 +270,7 @@ def main(argv=None):
             context=context,
             scan_timeout=args.scan_timeout,
             motion_timeout=args.motion_timeout,
+            real=args.mode == "real",
         )
         resources.callback(transport.close)
         probes = RosProbes(
@@ -262,6 +294,7 @@ def main(argv=None):
             config_sha256=vision.sha256,
             model_version=profile["model_version"],
             adoption_threshold=args.adoption_threshold,
+            require_capture_proof=args.mode == "real",
         )
         probes.scheduler = scheduler
         node = create_control_node(control, context=context)

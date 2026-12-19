@@ -52,7 +52,7 @@ def main(argv=None):
     from .storage import Queries, Store, initialize_database
     if args.command == "init-db":
         initialize_database(args.database)
-        print("Initialized schema v1:", args.database.resolve())
+        print("Initialized schema v2:", args.database.resolve())
     elif args.command == "serve":
         secret = os.environ.get("SORTING_PAGE_SECRET", "").encode("utf-8")
         if len(secret) < 32:

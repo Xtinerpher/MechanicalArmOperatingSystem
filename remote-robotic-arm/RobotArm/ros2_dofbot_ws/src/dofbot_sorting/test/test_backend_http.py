@@ -113,12 +113,12 @@ class HttpTests(BackendFixture):
 
     def test_unsupported_database_schema_is_dependency_failure_without_auto_upgrade(self):
         with self.store.connection(write=True) as conn:
-            conn.execute("PRAGMA user_version=2")
+            conn.execute("PRAGMA user_version=99")
         result = self.client.get("/api/v1/batches")
         self.assertEqual(result.status_code, 503)
         self.assertEqual(result.json()["code"], "storage_unavailable")
         with closing(sqlite3.connect(self.path)) as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 99)
 
     def test_images_verify_metadata_dimensions_and_do_not_fallback(self):
         self.claim()
@@ -160,6 +160,23 @@ class HttpTests(BackendFixture):
         self.assertEqual(response.headers["content-type"], "application/json")
         self.assertEqual(response.headers["cache-control"], "no-store")
         self.assertEqual(response.json()["code"], "not_found")
+
+    def test_frontend_serves_offline_voice_assets(self):
+        for path, content, content_type in (
+            ("voice/speech-worker.js", b"self.onmessage = () => {};", "javascript"),
+            ("voice/sherpa/runtime/prebuilt/asr.wasm", b"\x00asm", "application/wasm"),
+        ):
+            asset = self.static / path
+            asset.parent.mkdir(parents=True, exist_ok=True)
+            asset.write_bytes(content)
+            with self.subTest(path=path):
+                response = self.client.get("/" + path)
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(content_type, response.headers["content-type"])
+                self.assertEqual(response.content, content)
+        missing = self.client.get("/voice/absent.js")
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(missing.json()["code"], "not_found")
 
     def test_api_and_asset_errors_never_return_spa_html(self):
         (self.static / "private.json").write_text('{"private": true}', encoding="utf-8")
