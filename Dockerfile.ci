@@ -16,12 +16,14 @@ ENV XML_CATALOG_FILES=/opt/ros-schema/catalog.xml
 COPY remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_info /ws/src/dofbot_info
 COPY remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_sorting /ws/src/dofbot_sorting
 COPY remote-robotic-arm/RobotArm/ros2_dofbot_ws/src/dofbot_garbage_yolov5 /ws/src/dofbot_garbage_yolov5
+# Task 17 lists ament_python as a dependency, but it is a colcon build type;
+# colcon and setuptools are installed explicitly above.
 # The native MoveIt service runs only on Atlas; CI checks its model separately.
 RUN source /opt/ros/humble/setup.bash \
     && (test -f /etc/ros/rosdep/sources.list.d/20-default.list || rosdep init) \
     && rosdep update --rosdistro humble \
     && apt-get update \
-    && rosdep install --from-paths /ws/src --ignore-src --skip-keys dofbot_moveit --rosdistro humble -y \
+    && rosdep install --from-paths /ws/src --ignore-src --skip-keys "dofbot_moveit ament_python" --rosdistro humble -y \
     && dpkg-query -W > /ros-packages.txt \
     && rm -rf /var/lib/apt/lists/*
 COPY remote-robotic-arm/RobotArm/Camera_Cal/config/XYT_config.txt \
