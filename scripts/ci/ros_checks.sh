@@ -16,6 +16,9 @@ trap finish EXIT
 packages=(dofbot_info dofbot_garbage_yolov5 dofbot_sorting)
 colcon build --packages-select "${packages[@]}" --event-handlers console_direct+ 2>&1 | tee /artifacts/build.log
 source install/setup.bash
+# Humble pytest lacks _pytest.scope used by the optional AnyIO plugin.
+# HTTP tests use synchronous TestClient, not the async pytest fixtures.
+export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} -p no:anyio"
 colcon test --packages-select "${packages[@]}" --event-handlers console_direct+ 2>&1 | tee /artifacts/test.log
 # A module-level SkipTest can end collection without failing colcon.
 python3 - <<'PY'
